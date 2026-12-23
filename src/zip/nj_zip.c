@@ -731,6 +731,9 @@ nj_status nj_manifest_get(const char *data, nj_u4 len,
     }
     out[0] = '\0';
     attr_len = str_len(attr);
+    if (len >= 3u && memcmp(data, "\xEF\xBB\xBF", 3u) == 0) {
+        i = 3u;
+    }
 
     while (i < len) {
         nj_u4 ls = i;                    /* line start (inclusive) */

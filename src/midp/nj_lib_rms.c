@@ -1014,7 +1014,7 @@ static nj_status rs_save(nj_vm *vm, nj_ref rs, int mutated)
     nj_ref recs = rs_get(vm, rs, NJ_F_RS_RECORDS, "Ljava/util/Vector;");
     nj_ref ids = rs_get(vm, rs, NJ_F_RS_IDS, "Ljava/util/Vector;");
     char nbuf[128];
-    char path[320];
+    char path[1024];
     rs_writer w;
     rs_save_view view;
     nj_s4 n, i;
@@ -1125,7 +1125,7 @@ static void rs_load(nj_vm *vm, nj_ref rs)
     nj_ref recs = rs_get(vm, rs, NJ_F_RS_RECORDS, "Ljava/util/Vector;");
     nj_ref ids = rs_get(vm, rs, NJ_F_RS_IDS, "Ljava/util/Vector;");
     char nbuf[128];
-    char path[320];
+    char path[1024];
     rs_reader r;
     nj_u1 magic[4];
     nj_u4 version, next_id, count, i;
@@ -1215,7 +1215,7 @@ static void rs_load(nj_vm *vm, nj_ref rs)
 
 static void rs_delete_file(nj_vm *vm, const char *name)
 {
-    char path[320];
+    char path[1024];
     rs_path(vm, name, path, (nj_u4)sizeof(path));
     if (vm->port && vm->port->file_remove) {
         (void)vm->port->file_remove(vm->port->ud, path);
@@ -1236,7 +1236,7 @@ static nj_ref rs_open_common_body(nj_vm *vm, nj_ref name, int create_if_missing)
     nj_ref ids;
     nj_field *f;
     char nbuf[128];
-    char path[320];
+    char path[1024];
     int exists;
 
     if (!name) {

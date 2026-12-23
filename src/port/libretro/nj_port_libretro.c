@@ -918,26 +918,65 @@ static const char *lr_basename(const char *path)
     return slash ? slash + 1 : (path ? path : "");
 }
 
+#define LR_STEM_MAX 96u
+
+static size_t lr_utf8_width(const char *text, size_t left)
+{
+    const unsigned char *p = (const unsigned char *)text;
+    size_t width, i;
+
+    if (p[0] < 0x80u) return 1;
+    if (p[0] >= 0xC2u && p[0] <= 0xDFu) width = 2;
+    else if (p[0] >= 0xE0u && p[0] <= 0xEFu) width = 3;
+    else if (p[0] >= 0xF0u && p[0] <= 0xF4u) width = 4;
+    else return 0;
+    if (width > left) return 0;
+    for (i = 1; i < width; i++) {
+        if ((p[i] & 0xC0u) != 0x80u) return 0;
+    }
+    if ((p[0] == 0xE0u && p[1] < 0xA0u) || (p[0] == 0xEDu && p[1] > 0x9Fu) ||
+        (p[0] == 0xF0u && p[1] < 0x90u) || (p[0] == 0xF4u && p[1] > 0x8Fu)) {
+        return 0;
+    }
+    return width;
+}
+
 static void lr_stem_from_path(nj_lr *s, const char *path)
 {
     const char *base = lr_basename(path);
+    const char *dot = strrchr(base, '.');
+    size_t len = dot && dot != base ? (size_t)(dot - base) : strlen(base);
+    size_t end = len;
     size_t n = 0;
-    size_t i;
+    size_t i = 0;
+    int changed = 0;
 
-    for (i = 0; base[i] && base[i] != '.'; i++) {
+    while (end > 0 && (base[end - 1] == '.' || base[end - 1] == ' ')) end--;
+    while (i < len) {
         unsigned char c = (unsigned char)base[i];
-        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
-        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-            c == '-' || c == '_' || c == '.') {
-            if (n + 1 < sizeof s->stem) s->stem[n++] = (char)c;
-        } else if (n > 0 && n + 1 < sizeof s->stem && s->stem[n - 1] != '_') {
-            s->stem[n++] = '_';
+        size_t width = lr_utf8_width(base + i, len - i);
+        int replace = width == 0 || i >= end || (i == 0 && c == '.') ||
+                      c < 0x20u || c == 0x7Fu || strchr("/\\:*?\"<>|", c) != NULL;
+
+        if (n + (replace ? 1u : width) > LR_STEM_MAX) {
+            changed = 1;
+            break;
         }
+        if (replace) {
+            s->stem[n++] = '_';
+            changed = 1;
+        } else {
+            memcpy(s->stem + n, base + i, width);
+            n += width;
+        }
+        i += width ? width : 1u;
     }
-    while (n > 0 && s->stem[n - 1] == '_') n--;
     s->stem[n] = '\0';
     if (n == 0) {
         memcpy(s->stem, "game", 5);
+    } else if (changed) {
+        snprintf(s->stem + n, sizeof s->stem - n, "-%08x",
+                 (unsigned)nj_crc32(base, (nj_u4)len, 0));
     }
 }
 
@@ -1128,10 +1167,20 @@ static const lr_opt_value lr_locale_values[] = {
  * the port width/height at MIDlet construction, so this needs a content
  * reload; the frame buffer and reported AV geometry follow the same values. */
 static const lr_opt_value lr_screen_values[] = {
-    { "240x320", "240x320 (default)" },
-    { "176x208", "176x208 (Nokia S60)" },
+    { "auto",    "Auto (240x320)" },
+    { "128x128", "128x128 (small handset)" },
     { "128x160", "128x160 (small handset)" },
+    { "132x176", "132x176" },
+    { "176x208", "176x208 (Nokia S60)" },
+    { "176x220", "176x220" },
+    { "208x208", "208x208" },
+    { "240x320", "240x320 (QVGA)" },
+    { "240x400", "240x400" },
     { "320x240", "320x240 (landscape QVGA)" },
+    { "320x480", "320x480" },
+    { "360x640", "360x640 (touch phone)" },
+    { "480x800", "480x800 (touch phone)" },
+    { "640x360", "640x360 (landscape touch phone)" },
     { NULL, NULL }
 };
 
@@ -1244,10 +1293,10 @@ static const lr_option_meta lr_options[] = {
       "configured screen size.",
       "system", "0", lr_rotation_values },
     { "nano_j2me_screen", "Screen size (restart required)",
-      "Canvas size the MIDlet sees. 240x320 is the built-in J2ME screen; the "
-      "other sizes emulate smaller or landscape handsets. Reload content after "
-      "changing it.",
-      "system", "240x320", lr_screen_values },
+      "Canvas size the MIDlet sees. Auto is 240x320, the built-in J2ME screen; "
+      "the other sizes emulate smaller, larger or landscape handsets. Any "
+      "WxH from 64 to 1024 is accepted. Reload content after changing it.",
+      "system", "auto", lr_screen_values },
     { "nano_j2me_locale", "Locale (restart required)",
       "Value of the microedition.locale system property. Auto keeps the "
       "runtime default en-US; the host's locale is not used. Reload content "
@@ -1256,7 +1305,7 @@ static const lr_option_meta lr_options[] = {
     { "nano_j2me_heap", "Java heap",
       "Size of the Java heap a MIDlet gets. Auto is a sixteenth of the host's "
       "RAM, 32-64 MB. Needs a content reload.",
-      "system", "auto", lr_heap_values },
+      "system", "32", lr_heap_values },
     { "nano_j2me_fps", "Frame rate limit",
       "Caps how fast the MIDlet's frames are presented. Old J2ME handsets ran "
       "most titles at 15-30 fps; 60 fps was rare. Unlimited lets every title "
@@ -1544,17 +1593,13 @@ static void lr_read_config(nj_lr *s)
         s->rotation = 0;
     }
 
-    v = lr_option(s, "nano_j2me_screen", "240x320");
+    v = lr_option(s, "nano_j2me_screen", "auto");
     s->screen_w = s->screen_h = 0;
-    if (v && v[0] && strcmp(v, "240x320") != 0) {
+    if (v && v[0] && strcmp(v, "auto") != 0) {
         int w = 0, h = 0;
-        int known = 0;
-        size_t k;
-        for (k = 0; lr_screen_values[k].value; k++) {
-            if (strcmp(lr_screen_values[k].value, v) == 0) known = 1;
-        }
-        if (known && sscanf(v, "%dx%d", &w, &h) == 2 &&
-            w >= 128 && w <= 640 && h >= 128 && h <= 640) {
+        char rest;
+        if (sscanf(v, "%4dx%4d%c", &w, &h, &rest) == 2 &&
+            w >= 64 && w <= 1024 && h >= 64 && h <= 1024) {
             s->screen_w = w;
             s->screen_h = h;
         } else {
@@ -1578,7 +1623,7 @@ static void lr_read_config(nj_lr *s)
     }
     lr_prepare_properties(s);
 
-    v = lr_option(s, "nano_j2me_heap", "auto");
+    v = lr_option(s, "nano_j2me_heap", "32");
     if (!v || !v[0] || strcmp(v, "auto") == 0) {
         s->heap_mb = lr_auto_heap_mb();
         lr_log(s, RETRO_LOG_INFO, "heap: automatic, %d MB for this host",
@@ -2182,11 +2227,13 @@ static int lr_push_pointer_event(nj_lr *s, nj_u1 type, nj_u1 id, int x, int y)
     return 1;
 }
 
-static void lr_push_event_locked(nj_lr *s, nj_u1 type, nj_u1 key, int x, int y)
+static int lr_push_key_event(nj_lr *s, nj_u1 type, nj_u1 key, nj_u4 character)
 {
-    lr_mutex_lock(&s->lock);
-    (void)lr_push_event(s, type, key, x, y);
-    lr_mutex_unlock(&s->lock);
+    nj_event *ev = &s->events[s->event_wr];
+
+    if (!lr_push_event(s, type, key, 0, 0)) return 0;
+    ev->key_char = character;
+    return 1;
 }
 
 static int lr_input_poll(void *ud, nj_event *ev)
@@ -2264,11 +2311,19 @@ static void RETRO_CALLCONV lr_keyboard_event(bool down, unsigned keycode,
     nj_lr *s = core();
     int key = lr_keycode_to_key(keycode);
 
-    (void)character;
     (void)mod;
-    if (key == NJ_KEY_NONE) return;
-    lr_push_event_locked(s, down ? NJ_EV_KEY_DOWN : NJ_EV_KEY_UP,
-                         (nj_u1)key, 0, 0);
+    if (character < 0x20u || character == 0x7Fu || character > 0xFFFFu) {
+        character = 0u;
+    }
+    if (key == NJ_KEY_NONE && (!down || character == 0u)) return;
+    lr_mutex_lock(&s->lock);
+    if (key != NJ_KEY_NONE) {
+        (void)lr_push_key_event(s, down ? NJ_EV_KEY_DOWN : NJ_EV_KEY_UP,
+                                (nj_u1)key, character);
+    } else if (lr_push_key_event(s, NJ_EV_KEY_DOWN, NJ_KEY_NONE, character)) {
+        (void)lr_push_key_event(s, NJ_EV_KEY_UP, NJ_KEY_NONE, character);
+    }
+    lr_mutex_unlock(&s->lock);
 }
 
 static struct retro_keyboard_callback lr_keyboard_callback_instance = {

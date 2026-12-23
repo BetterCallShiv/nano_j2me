@@ -1,0 +1,118 @@
+name: J2ME core for AlphaLemuroid
+
+on:
+  push:
+    branches:
+      - alpha-lemuroid
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'cmake/**'
+      - 'data/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/libretro_android.yml'
+      - '.github/workflows/scripts/android/**'
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to do
+        type: choice
+        options:
+          - Build the core
+          - Go back to the previous core
+
+permissions:
+  contents: read
+
+concurrency:
+  group: j2me-core
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Tests
+    if: github.event_name == 'push' || startsWith(inputs.action, 'Build')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Run Tests
+        run: bash .github/workflows/scripts/android/test-libretro-core.sh "$RUNNER_TEMP/tests"
+
+  build:
+    name: ${{ matrix.abi }}
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        abi:
+          - arm64-v8a
+          - armeabi-v7a
+          - x86
+          - x86_64
+    env:
+      ANDROID_ABI: ${{ matrix.abi }}
+      ANDROID_API: 21
+      NDK_VERSION: 26.1.10909125
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          test -d "$ANDROID_HOME/ndk/$NDK_VERSION"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Build Core
+        run: bash .github/workflows/scripts/android/build-libretro-core.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
+
+      - name: Upload core
+        uses: actions/upload-artifact@v7
+        with:
+          name: core-${{ matrix.abi }}
+          path: ${{ runner.temp }}/out/*.zip
+
+  release:
+    name: Release
+    needs: build
+    if: ${{ !cancelled() && github.ref == 'refs/heads/alpha-lemuroid' && (needs.build.result == 'success' || startsWith(inputs.action, 'Go back')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download cores
+        if: needs.build.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: core-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+
+      - name: Publish core
+        if: needs.build.result == 'success'
+        run: bash .github/workflows/scripts/android/release-libretro-core.sh publish "$RUNNER_TEMP/release"
+
+      - name: Go back to previous core
+        if: startsWith(inputs.action, 'Go back')
+        run: bash .github/workflows/scripts/android/release-libretro-core.sh restore

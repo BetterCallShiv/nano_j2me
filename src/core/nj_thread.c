@@ -971,6 +971,27 @@ int nj_vm_monitor_notify(nj_vm *vm, nj_ref obj, int all)
     return woken;
 }
 
+#ifndef NJ_PUMP_QUANTA
+#define NJ_PUMP_QUANTA 256u
+#endif
+
+static int pump_should_wait(nj_vm *vm, nj_s8 now)
+{
+    if (vm->deterministic) {
+        return 1;
+    }
+    if (now != vm->pump_clock_ms) {
+        vm->pump_clock_ms = now;
+        vm->pump_quanta = 0u;
+    }
+    if (vm->pump_quanta < NJ_PUMP_QUANTA) {
+        vm->pump_quanta++;
+        return 0;
+    }
+    vm->pump_quanta = 0u;
+    return 1;
+}
+
 /* ------------------------------------------------------------------ */
 /* Scheduler                                                           */
 /* ------------------------------------------------------------------ */
@@ -1187,7 +1208,9 @@ static nj_status scheduler_step(nj_vm *vm, int *out_real_work)
              * instead of sleeping for a deadline (there may be none) and
              * instead of declaring a deadlock.
              */
-            port_idle(vm);
+            if (pump_should_wait(vm, now)) {
+                port_idle(vm);
+            }
         } else if (parked_ready) {
             /*
              * A thread parked in its C call resumes by itself, but a Java
@@ -1198,7 +1221,7 @@ static nj_status scheduler_step(nj_vm *vm, int *out_real_work)
              * parked pump from being held back noticeably.
              */
             nj_s8 delta = earliest - now;
-            if (delta > 0) {
+            if (delta > 0 && pump_should_wait(vm, now)) {
                 port_sleep(vm, (nj_u4)(delta > 5 ? 5 : delta));
             }
         } else if (have_earliest) {

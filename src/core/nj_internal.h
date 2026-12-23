@@ -788,6 +788,8 @@ struct nj_vm {
     void       *frame_hook_ud;
     int         in_frame_hook;  /* re-entrancy guard: the hook may call back in */
     int         in_call_pump;   /* re-entrancy guard: a blocked C call is pumping */
+    nj_u2       pump_quanta;
+    nj_s8       pump_clock_ms;
     /*
      * Set only around nj_vm_save_file_boundary(): the port asks for a snapshot
      * from the frame hook, so the hook re-entrancy guard is expected and a

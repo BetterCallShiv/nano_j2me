@@ -89,10 +89,12 @@ static nj_ref hd_owner(nj_vm *vm, const nj_surface *s)
     uintptr_t base = (uintptr_t)vm->heap.base;
     nj_ref a;
     if (!base || addr < base || addr - base < NJ_BLOCK_HDR + sizeof(nj_object) ||
-        addr - base >= vm->heap.bump || s->format != NJ_PIXFMT_ARGB8888) return NULL;
+        addr - base >= vm->heap.bump ||
+        (s->format != NJ_PIXFMT_ARGB8888 && s->format != NJ_PIXFMT_RGB565)) return NULL;
     a = (nj_ref)(addr - sizeof(nj_object));
     if (!nj_heap_owns_object_fast(vm, a) || a->kind != NJ_OBJ_ARRAY ||
-        a->aflags != NJ_ARRAY_T_INT || a->u.bytes != s->pixels ||
+        a->aflags != (s->format == NJ_PIXFMT_RGB565 ? NJ_ARRAY_T_SHORT : NJ_ARRAY_T_INT) ||
+        a->u.bytes != s->pixels ||
         (nj_u8)(unsigned)s->width * (unsigned)s->height > a->length) return NULL;
     return a;
 }

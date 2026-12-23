@@ -268,6 +268,9 @@ static int lr_thread_equal(lr_thread_id a, lr_thread_id b) { return pthread_equa
 #define LR_SENSORS          3
 #define LR_MAX_VALUES      32
 #define LR_TEXT_INPUT_MAX  512
+#define LR_HD_SCALE_MAX    4
+#define LR_HD_PIXELS_MAX   (1440 * 2560)
+#define LR_HD_RESEND_RUNS  30u
 
 #define LR_PHASE_STOP 0
 #define LR_PHASE_LOAD 1  /* virtual clock fast-forwards: load must not wait  */
@@ -352,6 +355,18 @@ typedef struct lr_hw {
 } lr_hw;
 #endif
 
+typedef struct lr_text {
+    nj_u4   id, last_id, sent_id;
+    nj_u4   revision, sent_revision;
+    nj_u4   session, sequence, constraints;
+    int     max_length, multiline;
+    nj_u2  *value;
+    size_t  bytes;
+    nj_u2  *reply, *reply_read;
+    int     reply_length;
+    nj_u4   reply_id;
+} lr_text;
+
 typedef struct nj_lr {
     /* ---- frontend callbacks (registered once) ---- */
     retro_environment_t        environ_cb;
@@ -388,6 +403,8 @@ typedef struct nj_lr {
     int   button_key[8]; /* nj_key for A, B, X, Y, L, R, Select, Start */
     char  locale[16];    /* resolved microedition.locale, "en-US" = default */
     int   screen_w, screen_h; /* requested canvas; 0 = the built-in size */
+    int   midlet_number;
+    char  midlet_name[NJ_APP_CLASS_MAX];
 
     /* Property overrides appended to the selected device profile for this
      * session.  The VM borrows the table, so it must outlive the VM. */
@@ -446,6 +463,11 @@ typedef struct nj_lr {
     int            out_w, out_h;
     int            fb_format; /* NJ_PIXFMT_* */
     int            lr_pixfmt; /* RETRO_PIXEL_FORMAT_* */
+    int            hd_scale, hd_filter, hd_wide, hd_out, hd_dupe;
+    unsigned       hd_repeats;
+    unsigned char *hd_back, *hd_front, *hd_send;
+    int            av_changed;
+    unsigned long long vm_wakes_at;
 
 #if NJ_LIBRETRO_HW
     lr_hw          hw;
@@ -479,6 +501,7 @@ typedef struct nj_lr {
      * sees the whole hand instead of a single averaged point. */
     unsigned char ptr_down[LR_MAX_POINTERS];
     nj_s2     ptr_x[LR_MAX_POINTERS], ptr_y[LR_MAX_POINTERS];
+    lr_text   text;
 
     /* ---- audio ---- */
     int16_t *pcm_ring;   /* resampled 44.1 kHz stereo frames */
@@ -1048,6 +1071,12 @@ static const lr_opt_value lr_device_values[] = {
     { "motorola-e398",      "Motorola E398"        },
     { "samsung-sgh-e700",   "Samsung SGH-E700"     },
     { "siemens-s65",        "Siemens S65"          },
+    { "nokia6600",          "Nokia 6600"           },
+    { "nokia3650",          "Nokia 3650"           },
+    { "nokia-ngage",        "Nokia N-Gage"         },
+    { "nokia5800",          "Nokia 5800"           },
+    { "sonyericsson-k800",  "Sony Ericsson K800"   },
+    { "sonyericsson-k850",  "Sony Ericsson K850"   },
     { NULL, NULL }
 };
 
@@ -1184,6 +1213,28 @@ static const lr_opt_value lr_screen_values[] = {
     { NULL, NULL }
 };
 
+static const lr_opt_value lr_midlet_values[] = {
+    { "1", "1" }, { "2", "2" }, { "3", "3" }, { "4", "4" }, { "5", "5" },
+    { "6", "6" }, { "7", "7" }, { "8", "8" }, { "9", "9" },
+    { NULL, NULL }
+};
+
+static const lr_opt_value lr_scale_values[] = {
+    { "1", "1x (original)" },
+    { "2", "2x" },
+    { "3", "3x" },
+    { "4", "4x" },
+    { NULL, NULL }
+};
+
+static const lr_opt_value lr_filter_values[] = {
+    { "nearest",   "Nearest (original pixels)" },
+    { "smooth",    "Smooth" },
+    { "pixel-art", "Pixel art" },
+    { "fsr1",      "FSR1" },
+    { NULL, NULL }
+};
+
 /* Button binding values: every canonical nj_key name the runtime understands,
  * minus NONE (a binding may still be disabled by picking "NONE"). */
 static const lr_opt_value lr_key_values[] = {
@@ -1297,6 +1348,21 @@ static const lr_option_meta lr_options[] = {
       "the other sizes emulate smaller, larger or landscape handsets. Any "
       "WxH from 64 to 1024 is accepted. Reload content after changing it.",
       "system", "auto", lr_screen_values },
+    { "nano_j2me_midlet", "Game in the JAR (restart required)",
+      "Which game starts when a JAR holds several. Any number is accepted; "
+      "the first game starts when there is no game with this number. Reload "
+      "content after changing it.",
+      "system", "1", lr_midlet_values },
+    { "nano_j2me_scale", "Internal resolution (restart required)",
+      "Draws text, lines, shapes and 3D models at a multiple of the screen "
+      "size. The game still sees the original size. Higher values need a "
+      "faster device; very large screens use a lower value. Reload content "
+      "after changing it.",
+      "system", "1", lr_scale_values },
+    { "nano_j2me_filter", "Image filter (restart required)",
+      "How the game's own pictures are enlarged when the internal resolution "
+      "is above 1x. Reload content after changing it.",
+      "system", "nearest", lr_filter_values },
     { "nano_j2me_locale", "Locale (restart required)",
       "Value of the microedition.locale system property. Auto keeps the "
       "runtime default en-US; the host's locale is not used. Reload content "
@@ -1608,6 +1674,15 @@ static void lr_read_config(nj_lr *s)
         }
     }
 
+    s->midlet_number = atoi(lr_option(s, "nano_j2me_midlet", "1"));
+    s->hd_scale = atoi(lr_option(s, "nano_j2me_scale", "1"));
+    if (s->hd_scale < 1) s->hd_scale = 1;
+    if (s->hd_scale > LR_HD_SCALE_MAX) s->hd_scale = LR_HD_SCALE_MAX;
+    v = lr_option(s, "nano_j2me_filter", "nearest");
+    s->hd_filter = strcmp(v, "smooth") == 0 ? NJ_ASSET_SMOOTH :
+                   strcmp(v, "pixel-art") == 0 ? NJ_ASSET_PIXEL_ART :
+                   strcmp(v, "fsr1") == 0 ? NJ_ASSET_FSR1 : NJ_ASSET_NEAREST;
+
     v = lr_option(s, "nano_j2me_locale", "auto");
     {
         const char *loc = lr_locale_value(v);
@@ -1741,13 +1816,41 @@ static size_t lr_bytes_per_pixel(int fmt)
     }
 }
 
-static int lr_video_init(nj_lr *s)
+static int lr_hd_init(nj_lr *s)
+{
+    size_t size = (size_t)s->out_w * (size_t)s->out_h *
+                  (size_t)(s->hd_scale * s->hd_scale) *
+                  (s->hd_wide ? 4u : 2u);
+    bool dupe = false;
+
+    s->hd_back  = (unsigned char *)calloc(1, size);
+    s->hd_front = (unsigned char *)calloc(1, size);
+    s->hd_send  = (unsigned char *)calloc(1, size);
+    s->hd_dupe = s->environ_cb &&
+                 s->environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &dupe) && dupe;
+    s->hd_repeats = LR_HD_RESEND_RUNS;
+    return s->hd_back && s->hd_front && s->hd_send;
+}
+
+static int lr_video_init(nj_lr *s, int resetting)
 {
     enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
     size_t pixel_size;
     size_t output_size;
 
-    if (s->environ_cb) {
+#if NJ_LIBRETRO_HW
+    if (s->hw.requested) s->hd_scale = 1;
+#endif
+    if (!resetting) s->hd_wide = s->hd_scale > 1;
+    if (s->hd_wide) {
+        fmt = RETRO_PIXEL_FORMAT_XRGB8888;
+        if (s->environ_cb &&
+            !s->environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt)) {
+            s->hd_wide = 0;
+            fmt = RETRO_PIXEL_FORMAT_RGB565;
+        }
+    }
+    if (!s->hd_wide && s->environ_cb) {
         if (!s->environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt)) {
             fmt = RETRO_PIXEL_FORMAT_XRGB8888;
             if (!s->environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt)) {
@@ -1764,7 +1867,7 @@ static int lr_video_init(nj_lr *s)
         s->fb_format = NJ_PIXFMT_RGB565;
         break;
     case RETRO_PIXEL_FORMAT_XRGB8888:
-        s->fb_format = NJ_PIXFMT_ARGB8888;
+        s->fb_format = s->hd_wide ? NJ_PIXFMT_RGB565 : NJ_PIXFMT_ARGB8888;
         break;
     default:
         lr_log(s, RETRO_LOG_ERROR, "unsupported pixel format %d", (int)fmt);
@@ -1793,7 +1896,12 @@ static int lr_video_init(nj_lr *s)
     s->back  = (unsigned char *)calloc(1, output_size);
     s->front = (unsigned char *)calloc(1, output_size);
     s->send  = (unsigned char *)calloc(1, output_size);
-    if (!s->back || !s->front || !s->send) {
+    while (s->hd_scale > 1 && s->out_w * s->out_h * s->hd_scale * s->hd_scale >
+                              LR_HD_PIXELS_MAX) {
+        s->hd_scale--;
+    }
+    s->hd_out = s->hd_wide || s->hd_scale > 1;
+    if (!s->back || !s->front || !s->send || (s->hd_out && !lr_hd_init(s))) {
         lr_log(s, RETRO_LOG_ERROR, "cannot allocate the framebuffer");
         return 0;
     }
@@ -1869,6 +1977,99 @@ static void lr_blit(nj_lr *s, int x, int y, int w, int h)
             lr_copy_pixel(dst + di, src + si, bpp);
         }
     }
+}
+
+static void lr_hd_store(void *ud, const nj_surface *frame)
+{
+    nj_lr *s = (nj_lr *)ud;
+    const int W = s->fb_w * s->hd_scale, H = s->fb_h * s->hd_scale;
+    const int OW = s->out_w * s->hd_scale, OH = s->out_h * s->hd_scale;
+    const int direct = frame->format == NJ_PIXFMT_ARGB8888 &&
+                       frame->width == W && frame->height == H;
+    const int turned = s->rotation == 90 || s->rotation == 270;
+    const int step_x = turned ? 0 : (s->rotation == 180 ? -1 : 1);
+    const int step_y = !turned ? 0 : (s->rotation == 90 ? -1 : 1);
+    const ptrdiff_t step = (ptrdiff_t)step_x * 4 +
+                           (ptrdiff_t)step_y * frame->stride;
+    unsigned char *spare;
+    int x, y;
+
+    for (y = 0; y < OH; y++) {
+        int sx = s->rotation == 90 ? y : s->rotation == 180 ? W - 1 :
+                 s->rotation == 270 ? W - 1 - y : 0;
+        int sy = s->rotation == 90 ? H - 1 : s->rotation == 180 ? H - 1 - y :
+                 s->rotation == 270 ? 0 : y;
+        uint32_t *wide = (uint32_t *)(void *)s->hd_back + (size_t)y * (size_t)OW;
+        uint16_t *slim = (uint16_t *)(void *)s->hd_back + (size_t)y * (size_t)OW;
+        const unsigned char *src = (const unsigned char *)frame->pixels +
+                                   (ptrdiff_t)sy * frame->stride +
+                                   (ptrdiff_t)sx * 4;
+
+        if (direct && s->hd_wide && step == 4) {
+            memcpy(wide, src, (size_t)OW * 4u);
+        } else if (direct && s->hd_wide) {
+            for (x = 0; x < OW; x++) {
+                wide[x] = *(const uint32_t *)(const void *)(src + x * step);
+            }
+        } else if (direct && step == 4) {
+            const uint32_t *row = (const uint32_t *)(const void *)src;
+            for (x = 0; x < OW; x++) {
+                slim[x] = (uint16_t)(((row[x] >> 8) & 0xF800u) |
+                                     ((row[x] >> 5) & 0x07E0u) |
+                                     ((row[x] >> 3) & 0x001Fu));
+            }
+        } else {
+            for (x = 0; x < OW; x++) {
+                nj_u4 c = nj_surface_get(frame,
+                              (sx + x * step_x) * frame->width / W,
+                              (sy + x * step_y) * frame->height / H);
+                if (s->hd_wide) {
+                    wide[x] = c;
+                } else {
+                    slim[x] = (uint16_t)(((c >> 8) & 0xF800u) |
+                                         ((c >> 5) & 0x07E0u) |
+                                         ((c >> 3) & 0x001Fu));
+                }
+            }
+        }
+    }
+
+    lr_mutex_lock(&s->lock);
+    spare = s->hd_front;
+    s->hd_front = s->hd_back;
+    s->hd_back = spare;
+    s->posted++;
+    lr_cond_broadcast(&s->cond);
+    lr_mutex_unlock(&s->lock);
+}
+
+static void lr_hd_store_canvas(nj_lr *s)
+{
+    nj_surface canvas;
+
+    memset(&canvas, 0, sizeof canvas);
+    canvas.pixels = s->back;
+    canvas.width = s->fb_w;
+    canvas.height = s->fb_h;
+    canvas.stride = s->fb_stride;
+    canvas.format = s->fb_format;
+    canvas.bpp = s->bpp;
+    lr_hd_store(s, &canvas);
+}
+
+static int lr_hd_take(nj_lr *s, int fresh)
+{
+    unsigned char *spare = s->hd_send;
+
+    if (fresh) {
+        s->hd_send = s->hd_front;
+        s->hd_front = spare;
+    } else if (s->hd_dupe && s->hd_repeats < LR_HD_RESEND_RUNS) {
+        s->hd_repeats++;
+        return 0;
+    }
+    s->hd_repeats = 0;
+    return 1;
 }
 
 /* Map a libretro pointer sample (int16, full range across the output) to
@@ -2236,6 +2437,8 @@ static int lr_push_key_event(nj_lr *s, nj_u1 type, nj_u1 key, nj_u4 character)
     return 1;
 }
 
+#include "text.inc"
+
 static int lr_input_poll(void *ud, nj_event *ev)
 {
     nj_lr *s = (nj_lr *)ud;
@@ -2243,7 +2446,9 @@ static int lr_input_poll(void *ud, nj_event *ev)
 
     if (!s || !ev) return 0;
     lr_mutex_lock(&s->lock);
-    if (s->event_rd != s->event_wr) {
+    if (lr_text_poll(s, ev)) {
+        got = 1;
+    } else if (s->event_rd != s->event_wr) {
         *ev = s->events[s->event_rd];
         s->event_rd = (s->event_rd + 1) % LR_EVENT_QUEUE;
         got = 1;
@@ -2729,6 +2934,24 @@ static nj_u4 lr_port_millis(void *ud)
     return (nj_u4)now;
 }
 
+static void lr_vm_parks(nj_lr *s, unsigned long long target)
+{
+    s->vm_wakes_at = target;
+    if (s->fastforward) lr_cond_broadcast(&s->cond);
+}
+
+static void lr_wait_for_vm(nj_lr *s)
+{
+    uint64_t end = lr_real_us() + 1000ull;
+
+    lr_mutex_lock(&s->lock);
+    while (!s->vm_done && s->vm_wakes_at <= lr_virtual_ms(s) &&
+           lr_real_us() < end) {
+        (void)lr_cond_wait_ms(&s->cond, &s->lock, 1u);
+    }
+    lr_mutex_unlock(&s->lock);
+}
+
 static void lr_sleep_ms(void *ud, nj_u4 ms)
 {
     nj_lr *s = (nj_lr *)ud;
@@ -2761,7 +2984,9 @@ static void lr_sleep_ms(void *ud, nj_u4 ms)
             s->hw.park_until = target;
             lr_cond_broadcast(&s->cond);
 #endif
+            lr_vm_parks(s, target);
             lr_cond_wait(&s->cond, &s->lock);
+            s->vm_wakes_at = 0;
 #if NJ_LIBRETRO_HW
             s->hw.parked = 0;
 #endif
@@ -2803,7 +3028,9 @@ static void lr_idle(void *ud)
             s->hw.park_until = target;
             lr_cond_broadcast(&s->cond);
 #endif
+            lr_vm_parks(s, target);
             lr_cond_wait(&s->cond, &s->lock);
+            s->vm_wakes_at = 0;
 #if NJ_LIBRETRO_HW
             s->hw.parked = 0;
 #endif
@@ -2830,6 +3057,10 @@ static void lr_display_present(void *ud, int x, int y, int w, int h)
     nj_lr *s = (nj_lr *)ud;
 
     if (!s || !s->back || !s->front) return;
+    if (s->hd_out) {
+        lr_hd_store_canvas(s);
+        return;
+    }
 
     lr_mutex_lock(&s->lock);
     lr_blit(s, x, y, w, h);
@@ -2933,6 +3164,7 @@ static void lr_port_init(nj_lr *s)
     s->port.display_present = lr_display_present;
     s->port.input_poll = lr_input_poll;
     s->port.input_push = lr_input_push;
+    s->port.text_input = lr_text_input;
     s->port.log = lr_port_log;
     s->port.device_property = lr_port_device_property;
     s->port.sleep_ms = lr_sleep_ms;
@@ -2955,6 +3187,14 @@ static void lr_port_init(nj_lr *s)
     s->port.width = s->fb_w;
     s->port.height = s->fb_h;
     s->port.scale = 1;
+    if (s->hd_scale > 1) {
+        s->port.render_scale = s->hd_scale;
+        s->port.render_smooth_assets = s->hd_filter;
+        s->port.render_plain_textures = 1;
+        s->port.display_hd = lr_hd_store;
+        s->port.hd_present_any_surface = 1;
+        lr_log(s, RETRO_LOG_INFO, "internal resolution: %dx", s->hd_scale);
+    }
     /* The frontend owns pacing. An uncapped MIDP frame yields once through
      * port.idle; a snapshot request can interrupt that wait and finish the
      * frame without advancing time. The runtime's capped pacer would keep
@@ -3088,6 +3328,7 @@ static int lr_pack_state(nj_lr *s, nj_u1 **out, nj_size *out_size)
     lr_state_put(blob + 56, nj_crc32(NJ_VERSION_STRING,
                                    (nj_u4)strlen(NJ_VERSION_STRING), 0));
     lr_state_put(blob + 60, s->font_crc);
+    if (s->hd_out) lr_blit(s, 0, 0, s->fb_w, s->fb_h);
     memcpy(blob + LR_STATE_HEADER, s->back, pixels);
     memcpy(blob + LR_STATE_HEADER + pixels, s->front, pixels);
     memcpy(blob + LR_STATE_HEADER + 2u * pixels, vm_blob, vm_size);
@@ -3166,9 +3407,11 @@ static int lr_apply_state(nj_lr *s, const nj_u1 *blob, nj_size size)
     s->src_pos = 0;
     s->src_base = 0;
     s->event_rd = s->event_wr = 0;
+    s->text.id = 0;
     memset(s->key_down, 0, sizeof s->key_down);
     memset(s->ptr_down, 0, sizeof(s->ptr_down));
     lr_mutex_unlock(&s->lock);
+    if (s->hd_out) lr_hd_store_canvas(s);
     lr_log(s, RETRO_LOG_INFO, "resumed from a save state");
     return NJ_OK;
 }
@@ -3538,6 +3781,10 @@ static void lr_release_buffers(nj_lr *s)
     free(s->back);
     free(s->front);
     free(s->send);
+    free(s->hd_back);
+    free(s->hd_front);
+    free(s->hd_send);
+    s->hd_back = s->hd_front = s->hd_send = NULL;
     free(s->pcm_ring);
     free(s->tone_ring);
     s->jar = NULL;
@@ -3629,6 +3876,7 @@ static void lr_unload(nj_lr *s)
     s->load_ms = 0;
     s->load_start_us = lr_real_us();
     s->event_rd = s->event_wr = 0;
+    lr_text_release(s);
     memset(s->key_down, 0, sizeof s->key_down);
     memset(s->ptr_down, 0, sizeof(s->ptr_down));
     /* Nothing is left running that could serve a pending save request. */
@@ -3714,7 +3962,7 @@ static bool lr_load(const struct retro_game_info *info, int resetting)
     }
     lr_prepare_directories(s);
 
-    if (!lr_video_init(s)) {
+    if (!lr_video_init(s, resetting)) {
         lr_unload(s);
         return false;
     }
@@ -3756,6 +4004,17 @@ static bool lr_load(const struct retro_game_info *info, int resetting)
         lr_log(s, RETRO_LOG_ERROR, "the manifest names no MIDlet class");
         lr_unload(s);
         return false;
+    }
+    if (s->midlet_number > 1) {
+        if (lr_find_midlet(s, s->midlet_number)) {
+            char number[16];
+            snprintf(number, sizeof number, "%d", s->midlet_number);
+            s->jar_crc = nj_crc32(number, (nj_u4)strlen(number), s->jar_crc);
+            midlet_class = s->midlet_name;
+        } else {
+            lr_log(s, RETRO_LOG_WARN, "there is no game number %d; starting the first one",
+                   s->midlet_number);
+        }
     }
 
     if (s->device) nj_vm_set_device(s->vm, s->device);
@@ -3888,6 +4147,7 @@ RETRO_API void retro_init(void)
     s->phase = LR_PHASE_STOP;
     s->out_w = 240;
     s->out_h = 320;
+    s->hd_scale = 1;
     {
         int i;
         for (i = 0; i < LR_MAX_CHEATS; i++) s->cheat_slot[i] = -1;
@@ -3949,6 +4209,10 @@ RETRO_API void retro_get_system_av_info(struct retro_system_av_info *info)
     int w = s->out_w > 0 ? s->out_w : 240;
     int h = s->out_h > 0 ? s->out_h : 320;
 
+    if (s->hd_scale > 1) {
+        w *= s->hd_scale;
+        h *= s->hd_scale;
+    }
     if (!info) return;
     memset(info, 0, sizeof *info);
     info->geometry.base_width   = (unsigned)w;
@@ -3971,6 +4235,7 @@ RETRO_API void retro_reset(void)
     nj_lr *s = core();
     struct retro_game_info info;
     char path[LR_PATH_MAX];
+    int w = s->out_w * s->hd_scale, h = s->out_h * s->hd_scale;
 
     if (!s->loaded || !s->game_path[0]) return;
     memcpy(path, s->game_path, sizeof path);
@@ -3980,29 +4245,40 @@ RETRO_API void retro_reset(void)
     memset(&info, 0, sizeof info);
     info.path = path;
     (void)lr_load(&info, 1);
+    if (s->loaded && (w != s->out_w * s->hd_scale || h != s->out_h * s->hd_scale)) {
+        s->av_changed = 1;
+    }
 }
 
 RETRO_API void retro_run(void)
 {
     nj_lr *s = core();
-    int video_ready, shutdown;
+    int video_ready, shutdown, hd_ready = 0;
 #if NJ_LIBRETRO_HW
     int hw_active = 0, hw_presented = 0;
 #endif
 
+    lr_text_send(s);
     if (!s->loaded) {
         /* The frontend may call retro_run() once before content is loaded
          * (retro_load_game returns false); a black frame is the honest
          * answer. */
-        static const uint16_t black[240 * 320];
+        static const uint32_t black[240 * 320];
         if (s->video_cb) {
 #if NJ_LIBRETRO_HW
             if (s->hw.accepted) s->video_cb(NULL, 240, 320, 0);
             else
 #endif
-                s->video_cb(black, 240, 320, 240 * (int)sizeof(uint16_t));
+                s->video_cb(black, 240, 320, 240 * (s->hd_wide ? sizeof(uint32_t) : sizeof(uint16_t)));
         }
         return;
+    }
+
+    if (s->av_changed) {
+        struct retro_system_av_info av;
+        s->av_changed = 0;
+        retro_get_system_av_info(&av);
+        if (s->environ_cb) (void)s->environ_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &av);
     }
 
     if (s->poll_cb) s->poll_cb();
@@ -4093,7 +4369,10 @@ RETRO_API void retro_run(void)
     }
 #endif
 
-    if (s->posted > s->consumed) {
+    if (s->hd_out) {
+        hd_ready = lr_hd_take(s, s->posted > s->consumed);
+        s->consumed = s->posted;
+    } else if (s->posted > s->consumed) {
         if (s->front && s->send) {
             memcpy(s->send, s->front,
                    (size_t)s->fb_w * (size_t)s->fb_h * (size_t)s->bpp);
@@ -4109,7 +4388,11 @@ RETRO_API void retro_run(void)
     if (hw_active) hw_presented = lr_hw_end(s);
 #endif
     video_ready = (s->video_cb != NULL && s->send != NULL);
-    if (video_ready) {
+    if (video_ready && s->hd_out) {
+        unsigned w = (unsigned)(s->out_w * s->hd_scale);
+        unsigned h = (unsigned)(s->out_h * s->hd_scale);
+        s->video_cb(hd_ready ? s->hd_send : NULL, w, h, w * (s->hd_wide ? 4u : 2u));
+    } else if (video_ready) {
         int pitch = s->out_w * s->bpp;
 #if NJ_LIBRETRO_HW
         if (s->hw.accepted) {
@@ -4128,7 +4411,7 @@ RETRO_API void retro_run(void)
      * just woke gets scheduled, and the game would not speed up at all.
      * 1 ms per call still allows ~16x (one 60 Hz game frame per call). */
     if (s->fastforward) {
-        lr_real_sleep(1);
+        lr_wait_for_vm(s);
     }
 
     if (s->batch_cb) {

@@ -119,6 +119,56 @@ static const nj_device_prop siemens_props[] = {
     { "com.siemens.IMSI",      NJ_ID_IMSI },
 };
 
+#define NJ_NOKIA_IDENTITY \
+    { "com.nokia.mid.imei", NJ_ID_IMEI }, \
+    { "com.nokia.IMEI", NJ_ID_IMEI }, \
+    { "com.nokia.mid.imsi", NJ_ID_IMSI }, \
+    { "com.nokia.IMSI", NJ_ID_IMSI }, \
+    { "com.nokia.mid.mobinfo.IMSI", NJ_ID_IMSI }, \
+    { "com.nokia.mid.mcc", NJ_ID_MCC }, \
+    { "com.nokia.mid.mnc", NJ_ID_MNC }, \
+    { "com.nokia.mid.networkID", NJ_ID_NET }
+
+#define NJ_SONYERICSSON_IDENTITY \
+    { "com.sonyericsson.imei", NJ_ID_IMEI }, \
+    { "com.sonyericsson.IMEI", NJ_ID_IMEI }, \
+    { "com.sonyericsson.imsi", NJ_ID_IMSI }, \
+    { "com.sonyericsson.IMSI", NJ_ID_IMSI }, \
+    { "com.sonyericsson.net.mcc", NJ_ID_MCC }, \
+    { "com.sonyericsson.net.mnc", NJ_ID_MNC }, \
+    { "com.sonyericsson.net.lac", "9999" }, \
+    { "com.sonyericsson.net.cellid", "12345" }
+
+static const nj_device_prop nokia6600_props[] = {
+    { "microedition.platform", "Nokia6600/3.42.1" },
+    NJ_NOKIA_IDENTITY
+};
+
+static const nj_device_prop nokia3650_props[] = {
+    { "microedition.platform", "Nokia3650" },
+    NJ_NOKIA_IDENTITY
+};
+
+static const nj_device_prop nokia_ngage_props[] = {
+    { "microedition.platform", "NokiaN-Gage" },
+    NJ_NOKIA_IDENTITY
+};
+
+static const nj_device_prop nokia5800_props[] = {
+    { "microedition.platform", "Nokia5800d-1/60.0.003" },
+    NJ_NOKIA_IDENTITY
+};
+
+static const nj_device_prop sonyericsson_k850_props[] = {
+    { "microedition.platform", "SonyEricssonK850i/R1FA035" },
+    NJ_SONYERICSSON_IDENTITY
+};
+
+static const nj_device_prop sonyericsson_k800_props[] = {
+    { "microedition.platform", "SonyEricssonK800i/R1KG001" },
+    NJ_SONYERICSSON_IDENTITY
+};
+
 /*
  * The empty profile is the default, and it is empty on purpose: with it the
  * runtime answers exactly what this port is and nothing else, so a title that
@@ -139,6 +189,18 @@ static const nj_device devices[] = {
       samsung_props, NJ_DEVICE_N(samsung_props) },
     { "siemens-s65", "Siemens S65 (Siemens platform, IMEI)",
       siemens_props, NJ_DEVICE_N(siemens_props) },
+    { "nokia6600", "Nokia 6600 / Series 60 (Nokia platform, IMEI)",
+      nokia6600_props, NJ_DEVICE_N(nokia6600_props) },
+    { "nokia3650", "Nokia 3650 / Series 60 (Nokia platform, IMEI)",
+      nokia3650_props, NJ_DEVICE_N(nokia3650_props) },
+    { "nokia-ngage", "Nokia N-Gage / Series 60 (Nokia platform, IMEI)",
+      nokia_ngage_props, NJ_DEVICE_N(nokia_ngage_props) },
+    { "nokia5800", "Nokia 5800 / touch (Nokia platform, IMEI)",
+      nokia5800_props, NJ_DEVICE_N(nokia5800_props) },
+    { "sonyericsson-k800", "Sony Ericsson K800i (SonyEricsson platform, IMEI)",
+      sonyericsson_k800_props, NJ_DEVICE_N(sonyericsson_k800_props) },
+    { "sonyericsson-k850", "Sony Ericsson K850i (SonyEricsson platform, IMEI)",
+      sonyericsson_k850_props, NJ_DEVICE_N(sonyericsson_k850_props) },
 };
 
 #define NJ_NDEVICES NJ_DEVICE_N(devices)

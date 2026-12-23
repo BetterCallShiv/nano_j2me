@@ -97,3 +97,26 @@ static nj_app *lr_open_suite(nj_lr *s, nj_vm *vm)
 {
     return nj_app_open_with_jad(vm, s->jar, (nj_u4)s->jar_size, s->jad, s->jad_size);
 }
+
+static int lr_find_midlet(nj_lr *s, int number)
+{
+    char key[24], value[NJ_APP_CLASS_MAX * 2], path[NJ_APP_CLASS_MAX + 8];
+    const char *name;
+    size_t i, n;
+
+    snprintf(key, sizeof key, "MIDlet-%d", number);
+    if (nj_app_get_property(s->app, key, value, sizeof value) != NJ_OK) return 0;
+    name = strchr(value, ',');
+    if (name) name = strchr(name + 1, ',');
+    if (!name) return 0;
+    name += 1 + strspn(name + 1, " \t\r\n");
+    if (*name == '/') ++name;
+    n = strlen(name);
+    if (!n || n >= sizeof s->midlet_name) return 0;
+    for (i = 0; i <= n; ++i) {
+        s->midlet_name[i] = name[i] == '/' ? '.' : name[i];
+        path[i] = name[i] == '.' ? '/' : name[i];
+    }
+    memcpy(path + n, ".class", 7);
+    return nj_app_has_resource(s->app, path);
+}

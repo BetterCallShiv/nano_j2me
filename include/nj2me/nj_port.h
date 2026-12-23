@@ -911,6 +911,7 @@ typedef struct nj_port {
      * was told about, so it must be given that mirror and nothing else. */
     int hd_present_any_surface;
     int render_smooth_assets; /* enum nj_asset_filter (nearest, smooth, pixel art) */
+    int render_plain_textures;
     /* Optional GPU-resident HD mirror hooks. When set, the VM keeps the
      * physical target on the GPU between CPU observations: hd_mirror_sync
      * exports pending pixels before the CPU draws into the target or the port

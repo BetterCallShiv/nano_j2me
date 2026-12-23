@@ -32,7 +32,8 @@ static int jr_hd_target(m3g_jr *r, m3g_jr *hd)
     hd->hd_scale = m->scale;
     /* The physical material feeds the software sampler and both GPU packets.
      * Java's Texture2D still supplies the filter and mip policy for readback. */
-    hd->hd_pixel_art = m->smooth_assets == NJ_ASSET_PIXEL_ART;
+    hd->hd_pixel_art = m->smooth_assets == NJ_ASSET_PIXEL_ART &&
+                       (r->sw.sprite || !r->vm->port->render_plain_textures);
     if (m->smooth_assets != NJ_ASSET_NEAREST && m->smooth_assets != NJ_ASSET_PIXEL_ART)
         hd->sw.filt_image = 209; /* FILTER_LINEAR */
     hd->sw.vx *= m->scale; hd->sw.vy *= m->scale;

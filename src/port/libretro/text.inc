@@ -73,6 +73,8 @@ static void lr_text_send(nj_lr *s)
     lr_text *t = &s->text;
     lr_text_request request;
     nj_u2 *value = NULL;
+    nj_u4 previous;
+    int shown = 0;
 
     memset(&request, 0, sizeof request);
     lr_mutex_lock(&s->lock);
@@ -94,11 +96,20 @@ static void lr_text_send(nj_lr *s)
         request.length = (int32_t)(t->bytes / sizeof(nj_u2));
         request.text = value;
     }
+    previous = t->sent_id;
     t->sent_id = t->id;
     t->sent_revision = t->revision;
     lr_mutex_unlock(&s->lock);
-    if (s->environ_cb) (void)s->environ_cb(LR_ENVIRONMENT_SET_TEXT_REQUEST, &request);
+    if (s->environ_cb) shown = s->environ_cb(LR_ENVIRONMENT_SET_TEXT_REQUEST, &request);
     free(value);
+    if (previous != request.id && previous != 0) {
+        lr_log(s, RETRO_LOG_INFO, "text field %u left", (unsigned)previous);
+    }
+    if (previous != request.id && request.id != 0) {
+        lr_log(s, RETRO_LOG_INFO, "text field %u: constraints 0x%x, up to %d characters, %s",
+               (unsigned)request.id, (unsigned)request.constraints, (int)request.max_length,
+               shown ? "keyboard requested" : "the frontend has no text input");
+    }
 }
 
 static void lr_text_release(nj_lr *s)
@@ -127,6 +138,7 @@ RETRO_API bool nano_j2me_set_text(uint32_t id, const uint16_t *text, int32_t len
     if (id != t->id) {
         lr_mutex_unlock(&s->lock);
         free(reply);
+        lr_log(s, RETRO_LOG_INFO, "text for field %u came too late", (unsigned)id);
         return false;
     }
     free(t->reply);

@@ -1899,6 +1899,10 @@ static int lr_video_init(nj_lr *s, int resetting)
     while (s->hd_scale > 1 && s->out_w * s->out_h * s->hd_scale * s->hd_scale >
                               LR_HD_PIXELS_MAX) {
         s->hd_scale--;
+        if (s->hd_scale * s->hd_scale * s->out_w * s->out_h <= LR_HD_PIXELS_MAX) {
+            lr_log(s, RETRO_LOG_INFO, "internal resolution lowered to %dx for %dx%d",
+                   s->hd_scale, s->out_w, s->out_h);
+        }
     }
     s->hd_out = s->hd_wide || s->hd_scale > 1;
     if (!s->back || !s->front || !s->send || (s->hd_out && !lr_hd_init(s))) {
@@ -3342,6 +3346,22 @@ static int lr_pack_state(nj_lr *s, nj_u1 **out, nj_size *out_size)
 /* Build a candidate before touching the live VM. A refused/corrupt state must
  * leave the running game, screen and input intact. No Java is executed by the
  * loader, and the candidate's native media handles are cleared by load_mem. */
+static const char *lr_state_mismatch(nj_lr *s, const nj_u1 *blob, nj_size pixels)
+{
+    if (lr_state_u32(blob + 24) != pixels) return "other screen size";
+    if (lr_state_u32(blob + 16) != s->jar_crc) return "other game";
+    if (lr_state_u32(blob + 28) != (nj_u4)s->rotation) return "other rotation";
+    if (lr_state_u32(blob + 32) != (nj_u4)s->heap_mb) return "other heap size";
+    if (lr_state_u32(blob + 36) != (nj_u4)s->sound) return "other sound setting";
+    if (lr_state_u32(blob + 40) != (nj_u4)s->pointer) return "other touch setting";
+    if (lr_state_u32(blob + 44) != lr_device_crc(s)) return "other phone model";
+    if (lr_state_u32(blob + 60) != s->font_crc) return "other font";
+    if (lr_state_u32(blob + 56) != nj_crc32(NJ_VERSION_STRING,
+                                      (nj_u4)strlen(NJ_VERSION_STRING), 0))
+        return "other core version";
+    return "damaged file";
+}
+
 static int lr_apply_state(nj_lr *s, const nj_u1 *blob, nj_size size)
 {
     nj_size total, vm_size, pixels = (nj_size)(s->fb_w * s->fb_h * s->bpp);
@@ -3365,8 +3385,11 @@ static int lr_apply_state(nj_lr *s, const nj_u1 *blob, nj_size size)
         lr_state_u32(blob + 44) != lr_device_crc(s) ||
         lr_state_u32(blob + 60) != s->font_crc ||
         lr_state_u32(blob + 56) != nj_crc32(NJ_VERSION_STRING,
-                                      (nj_u4)strlen(NJ_VERSION_STRING), 0))
+                                      (nj_u4)strlen(NJ_VERSION_STRING), 0)) {
+        lr_log(s, RETRO_LOG_WARN, "the save state does not fit: %s",
+               lr_state_mismatch(s, blob, pixels));
         return NJ_ERR_FORMAT;
+    }
     candidate = nj_vm_create(&s->port, (nj_size)s->heap_mb * 1024u * 1024u);
     if (!candidate) return NJ_ERR_NOMEM;
     app = lr_open_suite(s, candidate);
@@ -3961,6 +3984,7 @@ static bool lr_load(const struct retro_game_info *info, int resetting)
         return false;
     }
     lr_prepare_directories(s);
+    lr_log(s, RETRO_LOG_INFO, "save folder: %s", s->base_dir);
 
     if (!lr_video_init(s, resetting)) {
         lr_unload(s);
@@ -4011,6 +4035,8 @@ static bool lr_load(const struct retro_game_info *info, int resetting)
             snprintf(number, sizeof number, "%d", s->midlet_number);
             s->jar_crc = nj_crc32(number, (nj_u4)strlen(number), s->jar_crc);
             midlet_class = s->midlet_name;
+            lr_log(s, RETRO_LOG_INFO, "game number %d of the JAR: %s",
+                   s->midlet_number, midlet_class);
         } else {
             lr_log(s, RETRO_LOG_WARN, "there is no game number %d; starting the first one",
                    s->midlet_number);

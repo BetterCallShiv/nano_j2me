@@ -16,6 +16,13 @@ typedef struct {
 #endif
 
 typedef struct {
+    const nj_s2 *pos;
+    nj_s4 comp, first, count, type;
+    float scale, bias[2];
+    const float *mat;
+} m3g_uv;
+
+typedef struct {
     nj_vm *vm;
     const nj_s2 *pos;
     const nj_s2 *col;
@@ -54,6 +61,8 @@ typedef struct {
     float tscale;                 /* VertexBuffer's texCoordScale */
     const float *tmat;            /* Texture2D component/general transform */
     float tbias[4];               /* ... and its texCoordBias[3] */
+    m3g_sw sw2;
+    m3g_uv uv2;
     /*
      * Lighting.  JSR 184 lights a Material with the Light objects of the
      * Graphics3D: emission always, ambient from the ambient lights, and one
@@ -83,11 +92,13 @@ typedef struct {
      * light object at this index", which jr_lit() skips.
      */
     nj_u4 lmode[NJ_M3G_LIGHTS];
+    nj_s4 lscope[NJ_M3G_LIGHTS];
     nj_u4 lcol[NJ_M3G_LIGHTS];
     float lint[NJ_M3G_LIGHTS];
     float latt[NJ_M3G_LIGHTS][3];
     float lspot_angle[NJ_M3G_LIGHTS];
     float lspot_exp[NJ_M3G_LIGHTS];
+    nj_s4 scope;
     int lit;
     int twosided;                 /* PolygonMode asked for two-sided lighting */
     int material, flat_alpha;     /* alpha source and pre-clip provoking vertex */
@@ -353,6 +364,7 @@ static void jr_lit(m3g_jr *r, const float pe[3], const float ne[3],
         float inten;
 
         if (r->lmode[i] != 128u) { continue; }   /* not an AMBIENT light */
+        if (!(r->lscope[i] & r->scope)) { continue; }
         col = r->lcol[i];
         inten = r->lint[i];
         amb[0] += (float)((col >> 16) & 0xFFu) / 255.0f * inten;
@@ -379,6 +391,7 @@ static void jr_lit(m3g_jr *r, const float pe[3], const float ne[3],
         float lr, lg, lb;
         int mode = (int)r->lmode[i];
 
+        if (!(r->lscope[i] & r->scope)) { continue; }
         if (mode == 0) { continue; }             /* no light object at this index */
         if (mode == 128) { continue; }           /* ambient, done above */
         col   = r->lcol[i];
@@ -508,6 +521,7 @@ typedef struct {
     float inv;                     /* 1 / w: texture and fog only */
     float ndc_z;                   /* clip Z / clip W, reprojected after clipping */
     float st[2];
+    float st1[2];
     float clip[2];                 /* signed distances to near and far */
     float pe[3];                   /* camera space: z is negative in front */
     float ne[3];
@@ -529,6 +543,22 @@ static inline void jr_clip_distances(const float m[16], jr_vtx *v)
     v->clip[1] = w - z;
 }
 
+static void jr_second_uv(const m3g_uv *uv, nj_u4 v, float st[2])
+{
+    float unit = uv->type == 2 ? uv->scale / 65536.0f : uv->scale;
+    const nj_s2 *q;
+    float s, t;
+
+    if (v >= (nj_u4)uv->count) {
+        return;
+    }
+    q = uv->pos + ((nj_size)uv->first + (nj_size)v) * (nj_size)uv->comp;
+    s = (float)q[0] * unit + uv->bias[0];
+    t = (float)q[1] * unit + uv->bias[1];
+    st[0] = uv->mat ? uv->mat[0] * s + uv->mat[1] * t + uv->mat[3] : s;
+    st[1] = uv->mat ? uv->mat[4] * s + uv->mat[5] * t + uv->mat[7] : t;
+}
+
 static int jr_fetch(m3g_jr *r, nj_u4 v, jr_vtx *o)
 {
     float col[3];
@@ -540,12 +570,16 @@ static int jr_fetch(m3g_jr *r, nj_u4 v, jr_vtx *o)
 #endif
     o->inv = o->ndc_z = 0.0f;
     o->st[0] = o->st[1] = 0.0f;
+    o->st1[0] = o->st1[1] = 0.0f;
     o->pe[0] = o->pe[1] = o->pe[2] = 0.0f;
     o->ne[0] = o->ne[1] = o->ne[2] = 0.0f;
     o->rgb = 0u;
     o->rgb2 = 0u;
     if (!jr_vertex(r, v, o->xy, &o->inv, o->st, o->pe, o->ne, &o->ndc_z)) {
         return 0;
+    }
+    if (r->sw.two) {
+        jr_second_uv(&r->uv2, v, o->st1);
     }
     jr_clip_distances(r->proj, o);
     vc = jr_vertex_colour(r, v);
@@ -600,6 +634,7 @@ static void jr_blend(m3g_jr *r, const jr_vtx *a, const jr_vtx *b, float t,
 
     for (i = 0; i < 2; i++) {
         o->st[i] = a->st[i] + (b->st[i] - a->st[i]) * t;
+        o->st1[i] = a->st1[i] + (b->st1[i] - a->st1[i]) * t;
     }
     for (i = 0; i < 3; i++) {
         o->pe[i] = a->pe[i] + (b->pe[i] - a->pe[i]) * t;
@@ -770,7 +805,7 @@ static void jr_hd_raster(m3g_jr *r, const float xy[6], const float inv[3],
     static const unsigned char order[4][3] = {{0,3,5},{3,1,4},{5,4,2},{3,4,5}};
     /* Coverage along interior edges of a blended face must be evaluated
      * once. Preserve a single primitive for those modes and for sprites. */
-    int split = r->vm->render_quality.subdivide && !r->sw.sprite &&
+    int split = r->vm->render_quality.subdivide && !r->sw.sprite && !r->sw.two &&
                 (r->sw.blend == 68 || (r->sw.blend == 64 &&
                  (!textured || r->sw.tex_no_alpha) &&
                  ((rgb[0] & rgb[1] & rgb[2]) >> 24) == 255u));
@@ -835,6 +870,55 @@ static int jr_hd_magnified(const m3g_sw *sw, const float xy[6], const float st[6
     return 1;
 }
 
+static void jr_level(m3g_sw *sw, const float xy[6], const float st[6], int scale)
+{
+    /* How many texels does one pixel cover?  The triangle's screen area
+       and its area in texture space answer that, and the answer picks the
+       level: 0 for a magnified texture, higher for a receding one, which
+       is what stops the far field from sparkling.  Per triangle, not per
+       fragment: a triangle small enough to alias is a triangle whose
+       pixels all want the same level, and this rasteriser has no room for
+       a derivative per pixel. */
+    /* levelFilter decides whether a mip level may be chosen at all:
+       208 (FILTER_BASE_LEVEL, the class default, and also the zero an
+       unfiltered field still holds) always samples level 0, while 209 and
+       210 ask for the nearest or interpolated level.  imageFilter is
+       independent of it and only says how the texels inside the chosen
+       level are filtered.  Games that ask for BASE_LEVEL mean it: the
+       per-tile atlas UVs would otherwise pick a level whose box filter
+       mixes neighbouring atlas tiles together. */
+    if (sw->mips && sw->mip_n > 1 &&
+        (sw->filt_level == 209 || sw->filt_level == 210)) {
+        float sa = (xy[2] - xy[0]) * (xy[5] - xy[1]) -
+                   (xy[4] - xy[0]) * (xy[3] - xy[1]);
+        float ta = (st[2] - st[0]) * (st[5] - st[1]) -
+                   (st[4] - st[0]) * (st[3] - st[1]);
+        float ratio;
+        int lv, lw, lh;
+        const nj_u1 *p;
+
+        if (sa < 0.0f) { sa = -sa; }
+        if (ta < 0.0f) { ta = -ta; }
+        sa *= 0.5f;
+        if (scale) sa *= (float)(scale * scale);
+        ta *= 0.5f * (float)(sw->mip_w * sw->mip_h);
+        ratio = ta / (sa > 0.25f ? sa : 0.25f);
+        lv = 0;
+        while (ratio > 4.0f && lv < sw->mip_n - 1) {
+            ratio *= 0.25f;    /* one level is half the size each way */
+            lv++;
+        }
+        p = m3g_mip_level(sw->tex_base, sw->mips,
+                          sw->mip_w, sw->mip_h, lv, &lw, &lh);
+        if (p) {
+            sw->tex = p;
+            sw->tex_w = lw;
+            sw->tex_h = lh;
+            sw->tex_bpp = 4;   /* the chain is RGBA at every level */
+        }
+    }
+}
+
 static void jr_emit(m3g_jr *r, const jr_vtx *v0, const jr_vtx *v1,
                     const jr_vtx *v2)
 {
@@ -866,6 +950,12 @@ static void jr_emit(m3g_jr *r, const jr_vtx *v0, const jr_vtx *v1,
     st[0] = v0->st[0]; st[1] = v0->st[1];
     st[2] = v1->st[0]; st[3] = v1->st[1];
     st[4] = v2->st[0]; st[5] = v2->st[1];
+    if (r->sw.two) {
+        r->sw.two = &r->sw2;
+        memcpy(st + 6, v0->st1, sizeof(v0->st1));
+        memcpy(st + 8, v1->st1, sizeof(v1->st1));
+        memcpy(st + 10, v2->st1, sizeof(v2->st1));
+    }
     inv[0] = v0->inv; inv[1] = v1->inv; inv[2] = v2->inv;
     if (r->sw.depth_near == 0.0f && r->sw.depth_far == 1.0f) {
         depth[0] = 0.5 * ((double)v0->ndc_z + 1.0);
@@ -886,50 +976,11 @@ static void jr_emit(m3g_jr *r, const jr_vtx *v0, const jr_vtx *v1,
         return;
     }
     if (r->sw.surf) {
-        /* How many texels does one pixel cover?  The triangle's screen area
-           and its area in texture space answer that, and the answer picks the
-           level: 0 for a magnified texture, higher for a receding one, which
-           is what stops the far field from sparkling.  Per triangle, not per
-           fragment: a triangle small enough to alias is a triangle whose
-           pixels all want the same level, and this rasteriser has no room for
-           a derivative per pixel. */
-        /* levelFilter decides whether a mip level may be chosen at all:
-           208 (FILTER_BASE_LEVEL, the class default, and also the zero an
-           unfiltered field still holds) always samples level 0, while 209 and
-           210 ask for the nearest or interpolated level.  imageFilter is
-           independent of it and only says how the texels inside the chosen
-           level are filtered.  Games that ask for BASE_LEVEL mean it: the
-           per-tile atlas UVs would otherwise pick a level whose box filter
-           mixes neighbouring atlas tiles together. */
-        if (r->sw.mips && r->tpos != NULL && r->sw.mip_n > 1 &&
-            (r->sw.filt_level == 209 || r->sw.filt_level == 210)) {
-            float sa = (xy[2] - xy[0]) * (xy[5] - xy[1]) -
-                       (xy[4] - xy[0]) * (xy[3] - xy[1]);
-            float ta = (st[2] - st[0]) * (st[5] - st[1]) -
-                       (st[4] - st[0]) * (st[3] - st[1]);
-            float ratio;
-            int lv, lw, lh;
-            const nj_u1 *p;
-
-            if (sa < 0.0f) { sa = -sa; }
-            if (ta < 0.0f) { ta = -ta; }
-            sa *= 0.5f;
-            if (r->hd_scale) sa *= (float)(r->hd_scale * r->hd_scale);
-            ta *= 0.5f * (float)(r->sw.mip_w * r->sw.mip_h);
-            ratio = ta / (sa > 0.25f ? sa : 0.25f);
-            lv = 0;
-            while (ratio > 4.0f && lv < r->sw.mip_n - 1) {
-                ratio *= 0.25f;    /* one level is half the size each way */
-                lv++;
-            }
-            p = m3g_mip_level(r->sw.tex_base, r->sw.mips,
-                              r->sw.mip_w, r->sw.mip_h, lv, &lw, &lh);
-            if (p) {
-                r->sw.tex = p;
-                r->sw.tex_w = lw;
-                r->sw.tex_h = lh;
-                r->sw.tex_bpp = 4;   /* the chain is RGBA at every level */
-            }
+        if (r->tpos != NULL) {
+            jr_level(&r->sw, xy, st, r->hd_scale);
+        }
+        if (r->sw.two) {
+            jr_level(&r->sw2, xy, st + 6, r->hd_scale);
         }
 #if NJ_ENABLE_GFX_ACCEL
         if (r->triangles && !r->hd_scale) {
@@ -1123,6 +1174,7 @@ typedef struct m3g_frame {
     const float *slmats;
     nj_s4 snlights;
     nj_u4 lmode[NJ_M3G_LIGHTS];
+    nj_s4 lscope[NJ_M3G_LIGHTS];
     nj_u4 lcol[NJ_M3G_LIGHTS];
     float lint[NJ_M3G_LIGHTS];
     float latt[NJ_M3G_LIGHTS][3];
@@ -1216,8 +1268,8 @@ static int jr_frame_resolve(nj_vm *vm, nj_ref self, nj_ref vb, nj_ref world,
     memset(view, 0, sizeof(view));
     view[0] = view[5] = view[10] = view[15] = 1.0f;
     cam = m3g_ref(vm, self, NJ_HF_M3G_G3D_CAMERA);
-    if (world && nj_ref_class_name(world) &&
-        strcmp(nj_ref_class_name(world), NJ_C_WORLD) == 0) {
+    if (world && m3g_kind(world) &&
+        strcmp(m3g_kind(world), NJ_C_WORLD) == 0) {
         /*
          * World.setActiveCamera() names the camera for render(World), and it
          * wins over one assigned with setCamera(): a title that has both (The
@@ -1322,6 +1374,7 @@ static int jr_frame_resolve(nj_vm *vm, nj_ref self, nj_ref vb, nj_ref world,
                                   : nj_array_get_ref(f->lights, (nj_u4)i);
 
             f->lmode[i] = 0u;
+            f->lscope[i] = -1;
             f->lcol[i] = 0xFFFFFFFFu;
             f->lint[i] = 1.0f;
             f->latt[i][0] = 1.0f; f->latt[i][1] = 0.0f; f->latt[i][2] = 0.0f;
@@ -1329,6 +1382,7 @@ static int jr_frame_resolve(nj_vm *vm, nj_ref self, nj_ref vb, nj_ref world,
             f->lspot_exp[i] = 0.0f;
             if (!lt || !fm || !fi || !fc) { continue; }
             f->lmode[i] = (nj_u4)nj_iget(vm, lt, fm);
+            f->lscope[i] = ~nj_iget(vm, lt, m3g_fof(vm, NJ_C_NODE, "_nj_scope", "I"));
             f->lcol[i] = (nj_u4)nj_iget(vm, lt, fc);
             f->lint[i] = bits2f(nj_iget(vm, lt, fi));
             if (fa) {
@@ -1391,6 +1445,106 @@ static int jr_attr_fits(nj_ref data, nj_s4 first, nj_s4 nverts, nj_s4 comp)
     return need <= (nj_u8)nj_array_length(data);
 }
 
+static void jr_layer(nj_vm *vm, nj_ref tex, m3g_sw *sw, const float **mat)
+{
+    nj_ref im2 = m3g_ref(vm, tex, NJ_HF_M3G_TEX2D_IMG);
+    *mat = mat_of(vm, tex, NJ_C_XABLE, "_nj_m");
+    sw->wrap_s = (int)m3g_int(vm, tex, NJ_HF_M3G_TEX2D_WRAPS);
+    sw->wrap_t = (int)m3g_int(vm, tex, NJ_HF_M3G_TEX2D_WRAPT);
+    sw->texfunc = (int)m3g_int(vm, tex, NJ_HF_M3G_TEX2D_BLEND);
+    sw->filt_image = (int)m3g_int(vm, tex, NJ_HF_M3G_TEX2D_FILTIMAGE);
+    sw->filt_level = (int)m3g_int(vm, tex, NJ_HF_M3G_TEX2D_FILTLEVEL);
+    if (sw->texfunc == 225) {
+        sw->tex_colour = (nj_u4)nj_iget(vm, tex, m3g_fof(vm, NJ_C_TEX2D,
+                                                         "_nj_blendcolor", "I"));
+    }
+    if (im2) {
+        nj_ref px;
+        nj_ref mipref;
+        nj_s4 fmt = m3g_image_format(vm, im2);
+
+        sw->tex_no_alpha = fmt == 97 || fmt == 99;
+        sw->tex_alpha_only = fmt == 96;
+        fmt = m3g_image_layout(vm, im2);
+
+        sw->tex_w = (int)m3g_int(vm, im2, NJ_HF_M3G_IMAGE2D_W);
+        sw->tex_h = (int)m3g_int(vm, im2, NJ_HF_M3G_IMAGE2D_H);
+        /*
+         * ALPHA, LUMINANCE and LUMINANCE_ALPHA are legal texture
+         * formats; they arrive widened to RGBA through the cached
+         * conversion.  The RGB and RGBA images are sampled in
+         * place, as before.
+         */
+        if (fmt >= 96 && fmt <= 98) {
+            px = m3g_image_rgba(vm, im2);
+            if (px) {
+                fmt = 100;
+            }
+        } else {
+            px = m3g_ref(vm, im2, NJ_HF_M3G_IMAGE2D_PIXELS);
+        }
+        if (px && sw->tex_w > 0 && sw->tex_h > 0 &&
+            (fmt == 99 || fmt == 100) &&
+            /* The sampler addresses w*h texels of bpp bytes with
+               no per-texel length check, so the pixel array must
+               actually cover the image.  A file-loaded Image2D's
+               fields can disagree (the constructors validate the
+               Java path), and this is the one place that turns
+               such an image into a pointer. */
+            (nj_u8)nj_array_length(px) >=
+                (nj_u8)(nj_u4)sw->tex_w *
+                (nj_u8)(nj_u4)sw->tex_h *
+                (nj_u8)((fmt == 100) ? 4u : 3u)) {
+            sw->tex = (const nj_u1 *)nj_array_data(px);
+            sw->tex_bpp = (fmt == 100) ? 4 : 3;
+            /* Smaller RGBA levels share the original pixels as
+               their level 0. Keep that pointer across LOD changes. */
+            mipref = m3g_image_mips(vm, im2);
+            if (mipref) {
+                sw->tex_base = sw->tex;
+                sw->mips = (const nj_u1 *)nj_array_data(mipref);
+                sw->mip_w = sw->tex_w;
+                sw->mip_h = sw->tex_h;
+                sw->mip_n = m3g_mip_count(sw->tex_w, sw->tex_h);
+            }
+        }
+    }
+}
+
+static void jr_layer_uv(nj_vm *vm, nj_ref vb, nj_ref d, m3g_uv *uv)
+{
+    nj_ref td, tb;
+
+    if (!jr_attr_is_varr(d)) {
+        return;
+    }
+    td = m3g_ref(vm, d, NJ_HF_M3G_VARR_DATA);
+    uv->comp = m3g_int(vm, d, NJ_HF_M3G_VARR_NUMCOMP);
+    uv->first = m3g_int(vm, d, NJ_HF_M3G_VARR_FIRST);
+    uv->count = m3g_int(vm, d, NJ_HF_M3G_VARR_NUMVERTS);
+    uv->type = m3g_int(vm, d, NJ_HF_M3G_VARR_CTYPE);
+    uv->scale = bits2f(nj_iget(vm, vb, m3g_fof(vm, NJ_C_VBUF, "_nj_texScale1", "F")));
+    if (!(uv->scale > 0.0f) && !(uv->scale < 0.0f)) {
+        uv->scale = 1.0f;
+    }
+    tb = nj_rget(vm, vb, m3g_fof(vm, NJ_C_VBUF, "_nj_texBias1", "[F"));
+    if (tb && nj_array_length(tb) >= 2u) {
+        memcpy(uv->bias, nj_array_data(tb), sizeof(uv->bias));
+    }
+    if (td && uv->comp >= 2 && jr_attr_fits(td, uv->first, uv->count, uv->comp)) {
+        uv->pos = (const nj_s2 *)nj_array_data(td);
+    }
+}
+
+static int jr_needs_env(const m3g_sw *sw)
+{
+    if (sw->texfunc == 224 || sw->texfunc == 225) {
+        return !sw->tex_alpha_only;
+    }
+    return (sw->texfunc == 226 && !sw->tex_no_alpha) ||
+           (sw->texfunc == 228 && sw->tex_alpha_only);
+}
+
 /*
  * Everything the software pipeline needs, gathered from the Graphics3D (the
  * target, the viewport, the camera and the lights), the VertexBuffer, the
@@ -1410,7 +1564,8 @@ static int jr_setup(nj_vm *vm, nj_ref self, nj_ref vb, nj_ref ib, nj_ref app,
                     nj_s4 snlights, const float *model_in, m3g_frame *fc,
                     m3g_jr *out)
 {
-    nj_ref d, arr, mat = 0;
+    nj_ref d, arr, mat = 0, tex1 = 0, uv1 = 0;
+    int lone = 0;
     const char *cn;
     nj_s4 nverts, icount = 0, ifirst = 0, ilimit = 0;
     const nj_s4 *idx = NULL, *lens = NULL;
@@ -1484,10 +1639,12 @@ static int jr_setup(nj_vm *vm, nj_ref self, nj_ref vb, nj_ref ib, nj_ref app,
     r.lights = f->lights;
     r.lmats = f->lmats;
     r.nlights = f->nlights;
+    r.scope = -1;
     r.slights = f->slights;
     r.slmats = f->slmats;
     for (i = 0; i < f->nlights; i++) {
         r.lmode[i] = f->lmode[i];
+        r.lscope[i] = f->lscope[i];
         r.lcol[i] = f->lcol[i];
         r.lint[i] = f->lint[i];
         r.latt[i][0] = f->latt[i][0];
@@ -1626,13 +1783,22 @@ static int jr_setup(nj_vm *vm, nj_ref self, nj_ref vb, nj_ref ib, nj_ref app,
     r.sw.winding = 0;
     r.twosided = 0;
     /* The JSR defaults when the appearance carries no CompositingMode:
-       ALPHA blending with no alpha test, and the alpha channel written. */
+       REPLACE blending with no alpha test, and the alpha channel written. */
     r.sw.texfunc = 227;
-    r.sw.blend = 64;
+    r.sw.blend = 68;
     r.sw.athresh = 0;
     r.sw.awrite = 1;
     r.sw.dtest = 1;
     r.sw.dwrite = 1;
+    if (app && vb) {
+        tex1 = nj_rget(vm, app, m3g_fof(vm, NJ_C_APPEAR, "_nj_tex1",
+                                        "L" NJ_C_TEX2D ";"));
+        uv1 = tex1 ? nj_rget(vm, vb, m3g_fof(vm, NJ_C_VBUF, "_nj_tex1",
+                                             "L" NJ_C_VARR ";")) : 0;
+        tex1 = uv1 ? tex1 : 0;
+        lone = tex1 && (!m3g_ref(vm, app, NJ_HF_M3G_APPEAR_TEX0) ||
+                        !m3g_ref(vm, vb, NJ_HF_M3G_VBUF_TEX0));
+    }
     if (app) {
         nj_ref pm = m3g_ref(vm, app, NJ_HF_M3G_APPEAR_PM);
 
@@ -1658,65 +1824,14 @@ static int jr_setup(nj_vm *vm, nj_ref self, nj_ref vb, nj_ref ib, nj_ref app,
                 if (r.sw.athresh > 255) { r.sw.athresh = 255; }
             }
         }
-        {
-            nj_ref tex = m3g_ref(vm, app, NJ_HF_M3G_APPEAR_TEX0);
-            if (vb && tex) {
-                nj_ref im2 = m3g_ref(vm, tex, NJ_HF_M3G_TEX2D_IMG);
-                r.tmat = mat_of(vm, tex, NJ_C_XABLE, "_nj_m");
-                r.sw.wrap_s = (int)m3g_int(vm, tex, NJ_HF_M3G_TEX2D_WRAPS);
-                r.sw.wrap_t = (int)m3g_int(vm, tex, NJ_HF_M3G_TEX2D_WRAPT);
-                r.sw.texfunc = (int)m3g_int(vm, tex, NJ_HF_M3G_TEX2D_BLEND);
-                r.sw.filt_image = (int)m3g_int(vm, tex, NJ_HF_M3G_TEX2D_FILTIMAGE);
-                r.sw.filt_level = (int)m3g_int(vm, tex, NJ_HF_M3G_TEX2D_FILTLEVEL);
-                if (im2) {
-                    nj_ref px;
-                    nj_ref mipref;
-                    nj_s4 fmt = m3g_image_format(vm, im2);
+        if (vb) {
+            nj_ref tex = lone ? tex1 : m3g_ref(vm, app, NJ_HF_M3G_APPEAR_TEX0);
 
-                    r.sw.tex_no_alpha = fmt == 97 || fmt == 99;
-
-                    r.sw.tex_w = (int)m3g_int(vm, im2, NJ_HF_M3G_IMAGE2D_W);
-                    r.sw.tex_h = (int)m3g_int(vm, im2, NJ_HF_M3G_IMAGE2D_H);
-                    /*
-                     * ALPHA, LUMINANCE and LUMINANCE_ALPHA are legal texture
-                     * formats; they arrive widened to RGBA through the cached
-                     * conversion.  The RGB and RGBA images are sampled in
-                     * place, as before.
-                     */
-                    if (fmt >= 96 && fmt <= 98) {
-                        px = m3g_image_rgba(vm, im2);
-                        if (px) {
-                            fmt = 100;
-                        }
-                    } else {
-                        px = m3g_ref(vm, im2, NJ_HF_M3G_IMAGE2D_PIXELS);
-                    }
-                    if (px && r.sw.tex_w > 0 && r.sw.tex_h > 0 &&
-                        (fmt == 99 || fmt == 100) &&
-                        /* The sampler addresses w*h texels of bpp bytes with
-                           no per-texel length check, so the pixel array must
-                           actually cover the image.  A file-loaded Image2D's
-                           fields can disagree (the constructors validate the
-                           Java path), and this is the one place that turns
-                           such an image into a pointer. */
-                        (nj_u8)nj_array_length(px) >=
-                            (nj_u8)(nj_u4)r.sw.tex_w *
-                            (nj_u8)(nj_u4)r.sw.tex_h *
-                            (nj_u8)((fmt == 100) ? 4u : 3u)) {
-                        r.sw.tex = (const nj_u1 *)nj_array_data(px);
-                        r.sw.tex_bpp = (fmt == 100) ? 4 : 3;
-                        /* Smaller RGBA levels share the original pixels as
-                           their level 0. Keep that pointer across LOD changes. */
-                        mipref = m3g_image_mips(vm, im2);
-                        if (mipref) {
-                            r.sw.tex_base = r.sw.tex;
-                            r.sw.mips = (const nj_u1 *)nj_array_data(mipref);
-                            r.sw.mip_w = r.sw.tex_w;
-                            r.sw.mip_h = r.sw.tex_h;
-                            r.sw.mip_n = m3g_mip_count(r.sw.tex_w, r.sw.tex_h);
-                        }
-                    }
-                }
+            if (tex) {
+                jr_layer(vm, tex, &r.sw, &r.tmat);
+            }
+            if (tex1 && !lone) {
+                jr_layer(vm, tex1, &r.sw2, &r.uv2.mat);
             }
         }
     }
@@ -1727,7 +1842,19 @@ static int jr_setup(nj_vm *vm, nj_ref self, nj_ref vb, nj_ref ib, nj_ref app,
     r.tcomp = r.tfirst = r.tcount = r.ttype = 0;
     r.tscale = 1.0f;
     r.tbias[0] = r.tbias[1] = r.tbias[2] = 0.0f;
-    if (vb) {
+    if (tex1) {
+        jr_layer_uv(vm, vb, uv1, &r.uv2);
+    }
+    if (lone) {
+        r.tpos = r.uv2.pos;
+        r.tcomp = r.uv2.comp;
+        r.tfirst = r.uv2.first;
+        r.tcount = r.uv2.count;
+        r.ttype = r.uv2.type;
+        r.tscale = r.uv2.scale;
+        r.tbias[0] = r.uv2.bias[0];
+        r.tbias[1] = r.uv2.bias[1];
+    } else if (vb) {
         d = m3g_ref(vm, vb, NJ_HF_M3G_VBUF_TEX0);
         if (d && jr_attr_is_varr(d)) {
             nj_ref td = m3g_ref(vm, d, NJ_HF_M3G_VARR_DATA);
@@ -1771,6 +1898,20 @@ static int jr_setup(nj_vm *vm, nj_ref self, nj_ref vb, nj_ref ib, nj_ref app,
             }
         }
 
+    }
+
+    if (r.sw.tex && r.tpos) {
+        int two = tex1 && !lone && r.sw2.tex && r.uv2.pos;
+
+        if (two || jr_needs_env(&r.sw)) {
+            r.sw.env = r.sw.texfunc;
+            r.sw.texfunc = 227;
+        }
+        if (two) {
+            r.sw2.env = r.sw2.texfunc;
+            r.sw2.texfunc = 227;
+            r.sw.two = &r.sw2;
+        }
     }
 
     /* The index buffer.  A TriangleStripArray carries strip lengths; a plain
@@ -1829,6 +1970,9 @@ static int jr_setup(nj_vm *vm, nj_ref self, nj_ref vb, nj_ref ib, nj_ref app,
      */
     if (r.sw.surf == &r.scratch) {
         out->sw.surf = &out->scratch;
+    }
+    if (r.sw.two) {
+        out->sw.two = &out->sw2;
     }
     return 1;
 }

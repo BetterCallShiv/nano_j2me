@@ -27,7 +27,7 @@ typedef struct {
 } m3g_raster_collect;
 #endif
 
-typedef struct {
+typedef struct m3g_sw {
     nj_surface *surf;
     nj_s4 *z;
     int vx, vy, vw, vh;
@@ -66,6 +66,10 @@ typedef struct {
                                is 1/depth: the ramp's saturated halves are
                                comparisons, no reciprocal needed. */
     float fog_inv_far;
+    int env;
+    int tex_alpha_only;
+    nj_u4 tex_colour;
+    const struct m3g_sw *two;
 } m3g_sw;
 
 #define M3G_SW_BACK  160
@@ -221,7 +225,7 @@ static nj_ref m3g_image_rgba(nj_vm *vm, nj_ref img)
     if (!img) {
         return 0;
     }
-    fmt = m3g_image_format(vm, img);
+    fmt = m3g_image_layout(vm, img);
     if (fmt < 96 || fmt > 98) {
         return 0;                  /* RGB and RGBA are already in this form */
     }
@@ -301,7 +305,7 @@ static nj_ref m3g_image_mips(nj_vm *vm, nj_ref img)
     if (mips) {
         return mips;               /* built once, freed with the image */
     }
-    if (m3g_image_format(vm, img) != 100) {
+    if (m3g_image_layout(vm, img) != 100) {
         return 0;                  /* only RGBA pixels have a known layout */
     }
     w = nj_iget(vm, img, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_w", "I"));
@@ -529,9 +533,9 @@ static nj_u4 sw_texel(const m3g_sw *sw, float s, float t, nj_u4 argb)
     }
     /* FUNC_REPLACE and FUNC_DECAL take the texture's own colour; FUNC_MODULATE
        (the JSR default) tints it with the material colour, which is what the
-       light or the vertex colour produced.  FUNC_ADD and FUNC_BLEND need a
-       second texture unit, which this rasteriser does not have; MODULATE is
-       the stand-in and docs/COMPATIBILITY.md says so. */
+       light or the vertex colour produced.  FUNC_ADD, FUNC_BLEND, a
+       see-through FUNC_DECAL and a second texture unit are combined by
+       sw_env(). */
     ta = sw_tex_alpha(sw, ta, argb);
     if (sw->texfunc == 228 || sw->texfunc == 226) {
         return (ta << 24) | (tr << 16) | (tg << 8) | tb;
@@ -540,6 +544,38 @@ static nj_u4 sw_texel(const m3g_sw *sw, float s, float t, nj_u4 argb)
          | ((sw_div255(tr * ((argb >> 16) & 0xFFu))) << 16)
          | ((sw_div255(tg * ((argb >> 8) & 0xFFu))) << 8)
          | (sw_div255(tb * (argb & 0xFFu)));
+}
+
+static nj_u4 sw_env(const m3g_sw *sw, nj_u4 c, nj_u4 t)
+{
+    nj_u4 a = c >> 24, ta = sw->tex_no_alpha ? 255u : t >> 24, out = 0u;
+    int shift;
+
+    for (shift = 16; shift >= 0; shift -= 8) {
+        nj_u4 cf = (c >> shift) & 255u, ct = (t >> shift) & 255u, v;
+
+        if (sw->tex_alpha_only) {
+            v = cf;
+        } else if (sw->env == 224) {
+            v = cf + ct > 255u ? 255u : cf + ct;
+        } else if (sw->env == 225) {
+            v = sw_div255(cf * (255u - ct) +
+                          ((sw->tex_colour >> shift) & 255u) * ct + 127u);
+        } else if (sw->env == 226) {
+            v = sw_div255(cf * (255u - ta) + ct * ta + 127u);
+        } else if (sw->env == 228) {
+            v = ct;
+        } else {
+            v = sw_div255(cf * ct);
+        }
+        out |= v << shift;
+    }
+    if (sw->env == 228) {
+        a = sw->tex_no_alpha ? a : ta;
+    } else if (sw->env != 226) {
+        a = sw_div255(a * ta + 127u);
+    }
+    return (a << 24) | out;
 }
 
 /* Nearest sampling shared by the flat textured spans. Keep the wrap and

@@ -377,6 +377,8 @@ static nj_u4 sw_tri_band(m3g_sw *sw, const float xy[6], const float inv[3],
     span.dxgc = dxgc;
     span.dxb = dxb;
     span.dxa = dxa;
+    span.st = st;
+    span.inv = inv;
     /* All rows in this band share a shader. Select it once so the
      * register-heavy general loop is never entered on a dedicated path. */
     nj_u4 (*shade)(const m3g_span *) = sw_span;
@@ -407,6 +409,7 @@ static nj_u4 sw_tri_band(m3g_sw *sw, const float xy[6], const float inv[3],
         }
     }
 #endif
+    if (sw->env && has_tex) shade = sw_span_env;
     /* Keep the serial accumulator order in both bands. Jumping directly to
      * the second band's first row changes floating-point rounding at shared
      * edges and depth ties. Only pixel work is skipped before the midpoint. */

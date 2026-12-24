@@ -393,7 +393,7 @@
 
 /* Maximum number of simultaneously resident classes. */
 #ifndef NJ_MAX_CLASSES
-#  define NJ_MAX_CLASSES 512
+#  define NJ_MAX_CLASSES 1024
 #endif
 
 /* Maximum number of static fields across all classes (single flat block).

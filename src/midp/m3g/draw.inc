@@ -136,7 +136,7 @@ static void jr_draw_software(m3g_jr *r)
     /* Per-triangle mip selection mutates the sampler. Keep it, feedback
      * textures and backend callbacks on their immediate paths. */
     if (r->vm->port && r->vm->port->parallel_for && r->sw.surf &&
-        !r->sw.sprite && !r->hd_scale &&
+        !r->sw.sprite && !r->hd_scale && !r->sw.two &&
         !(r->sw.mips && (r->sw.filt_level == 209 || r->sw.filt_level == 210)) &&
         (r->nstrip > 1 || r->icount >= 6 || r->pcount >= 6) &&
 #if NJ_ENABLE_GFX_ACCEL

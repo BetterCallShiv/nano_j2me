@@ -1790,6 +1790,10 @@ void nj_gfx_fill_arc(nj_gfx *g, int x, int y, int w, int h, int start,
         return;
     }
     start %= 360;
+    if (extent < 0) {
+        extent = extent < -360 ? 360 : -extent;
+        start = (start - extent) % 360;
+    }
     if (g->mirror) hd_curve(g, x, y, w, h, w, h, start, extent, 1, 1);
     e.c2x = 2 * ((nj_s8)x + g->translate_x) + w;
     e.c2y = 2 * ((nj_s8)y + g->translate_y) + h;

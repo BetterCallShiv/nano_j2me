@@ -2899,7 +2899,7 @@ static float node_matrix(nj_vm *vm, nj_ref node, int elem)
         return v;
     }
     a[0].r = xf;
-    call(vm, node, CLS("Node"), "getTransform",
+    call(vm, node, CLS("Node"), "getCompositeTransform",
          "(L" CLS("Transform") ";)V", a, NULL);
     v = xf_elem(vm, xf, elem);
     return v;
@@ -5731,6 +5731,583 @@ done:
     nj_port_shutdown(&port);
 }
 
+static nj_s4 rules_int(nj_vm *vm, nj_ref o, const char *cls, const char *name,
+                       const char *desc, nj_value *args)
+{
+    nj_value r;
+
+    r.i = -1;
+    call(vm, o, cls, name, desc, args, &r);
+    return r.i;
+}
+
+static nj_u1 *rules_object(nj_u1 *p, int type, nj_u4 len, nj_u4 tracks)
+{
+    p[0] = (nj_u1)type;
+    put_le32(p + 1, len);
+    if (tracks) {
+        put_le32(p + 9, 1u);
+        put_le32(p + 13, tracks);
+        return p + 21;
+    }
+    return p + 17;
+}
+
+static nj_u4 rules_file(nj_u1 *b)
+{
+    static const nj_u1 ident[12] = {
+        0xAB, 0x4A, 0x53, 0x52, 0x31, 0x38, 0x34, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A
+    };
+    static const nj_u4 len[11] = { 35u, 35u, 48u, 48u, 42u, 33u, 47u, 53u, 36u,
+                                   24u, 38u };
+    static const nj_u4 crop[4] = { 1u, 2u, 3u, 4u };
+    nj_u4 k, body = 0u, total;
+    nj_u1 *at[11], *p;
+
+    memset(b, 0, 1024u);
+    for (k = 0u; k < 11u; k++) {
+        at[k] = b + 51 + body;
+        body += 5u + len[k];
+    }
+    total = 12u + 30u + 13u + body;
+    memcpy(b, ident, 12u);
+    put_le32(b + 13, 30u);
+    put_le32(b + 17, 17u);
+    put_le32(b + 22, 12u);
+    b[26] = 1u;
+    put_le32(b + 29, total);
+    put_le32(b + 33, total);
+    put_le32(b + 43, 13u + body);
+    put_le32(b + 47, body);
+    for (k = 0u; k < 2u; k++) {
+        p = rules_object(at[k], 20, len[k], 0u);
+        p[0] = 2u;
+        p[1] = 3u;
+        p[3] = 3u;
+        p[5] = (nj_u1)(k ? 9 : 1);
+        p = rules_object(at[2u + k], 21, len[2u + k], 0u);
+        p[0] = 0xBDu;
+        p[2] = 0x08u;
+        p[3] = 0xFFu;
+        put_le32(p + 4, 2u + k);
+        put_f32(p + 20, 2.0f);
+    }
+    p = rules_object(at[4], 15, len[4], 0u);
+    p[2] = 1u;
+    p[4] = 0xFFu;
+    put_le32(p + 5, 5u);
+    put_le32(p + 10, 4u);
+    put_le32(p + 18, 1u);
+    put_le32(p + 22, 5u);
+    put_f32(p + 26, 0.5f);
+    p = rules_object(at[5], 10, len[5], 0u);
+    p[0] = 99u;
+    put_le32(p + 2, 1u);
+    put_le32(p + 6, 1u);
+    put_le32(p + 14, 3u);
+    p = rules_object(at[6], 18, len[6], 0u);
+    p[2] = p[3] = 1u;
+    p[4] = 0xFFu;
+    put_le32(p + 5, 0xFFFFFFFFu);
+    put_le32(p + 10, 7u);
+    p[18] = 1u;
+    for (k = 0u; k < 4u; k++) {
+        put_le32(p + 19 + 4u * k, crop[k]);
+    }
+    p = rules_object(at[7], 19, len[7], 0u);
+    p[0] = 176u;
+    p[1] = 192u;
+    p[2] = 1u;
+    put_le32(p + 3, 1000u);
+    put_le32(p + 11, 1u);
+    put_le32(p + 15, 1u);
+    put_le32(p + 19, 2u);
+    put_f32(p + 27, 1.0f);
+    put_le32(p + 36, 1000u);
+    p[40] = 0xFFu;
+    p = rules_object(at[8], 1, len[8], 0u);
+    put_f32(p, 1.0f);
+    put_f32(p + 4, 1.0f);
+    p = rules_object(at[9], 2, len[9], 0u);
+    put_le32(p, 9u);
+    put_le32(p + 4, 10u);
+    put_le32(p + 8, 256u);
+    p = rules_object(at[10], 9, len[10], 11u);
+    p[2] = p[3] = 1u;
+    p[4] = 0xFFu;
+    put_le32(p + 5, 0xFFFFFFFFu);
+    put_le32(p + 10, 2u);
+    put_le32(p + 14, 6u);
+    put_le32(p + 18, 8u);
+    return total;
+}
+
+static nj_ref rules_bytes(nj_vm *vm, const nj_u1 *src, nj_u4 n)
+{
+    nj_ref bytes = nj_array_new(vm, "B", n);
+    nj_value a[2], r;
+
+    if (!bytes) {
+        return 0;
+    }
+    memcpy(nj_array_data(bytes), src, n);
+    a[0].r = bytes;
+    a[1].i = 0;
+    r.r = 0;
+    if (nj_call(vm, 0, CLS("Loader"), "load", "([BI)[L" CLS("Object3D") ";",
+                a, &r) != NJ_OK) {
+        nj_clear_exception(vm);
+        return 0;
+    }
+    return r.r;
+}
+
+static nj_ref rules_get(nj_vm *vm, nj_ref o, const char *cls, const char *name,
+                        const char *type, int index)
+{
+    char desc[96];
+    nj_value a[1], r;
+
+    snprintf(desc, sizeof(desc), index < 0 ? "()L%s;" : "(I)L%s;", type);
+    a[0].i = index;
+    r.r = 0;
+    call(vm, o, cls, name, desc, a, &r);
+    return r.r;
+}
+
+static nj_ref rules_shape(nj_vm *vm, nj_ref *app, nj_ref skeleton)
+{
+    static const nj_s2 pts[9] = { -5, -5, 0, 5, -5, 0, 0, 5, 0 };
+    const char *cls = skeleton ? CLS("SkinnedMesh") : CLS("Mesh");
+    nj_ref va = m3g_new_varr(vm, 3, 3), vb = make(vm, CLS("VertexBuffer"));
+    nj_ref ib = nj_object_new(vm, CLS("TriangleStripArray"));
+    nj_ref mesh = nj_object_new(vm, cls), data = nj_array_new(vm, "S", 9u);
+    nj_ref lens = nj_array_new(vm, "I", 1u);
+    nj_value a[4];
+
+    *app = make(vm, CLS("Appearance"));
+    if (!va || !vb || !ib || !mesh || !data || !lens || !*app) {
+        return 0;
+    }
+    memcpy(nj_array_data(data), pts, sizeof(pts));
+    a[0].i = 0; a[1].i = 3; a[2].r = data;
+    call(vm, va, CLS("VertexArray"), "set", "(II[S)V", a, NULL);
+    a[0].r = va; a[1].f = 1.0f; a[2].r = 0;
+    call(vm, vb, CLS("VertexBuffer"), "setPositions",
+         "(L" CLS("VertexArray") ";F[F)V", a, NULL);
+    ((nj_s4 *)nj_array_data(lens))[0] = 3;
+    a[0].i = 0; a[1].r = lens;
+    call(vm, ib, CLS("TriangleStripArray"), "<init>", "(I[I)V", a, NULL);
+    a[0].r = vb; a[1].r = ib; a[2].r = *app; a[3].r = skeleton;
+    call(vm, mesh, cls, "<init>",
+         skeleton ? "(L" CLS("VertexBuffer") ";L" CLS("IndexBuffer") ";L"
+                    CLS("Appearance") ";L" CLS("Group") ";)V"
+                  : "(L" CLS("VertexBuffer") ";L" CLS("IndexBuffer") ";L"
+                    CLS("Appearance") ";)V", a, NULL);
+    return mesh;
+}
+
+static int rules_pick(nj_vm *vm, nj_ref group, int scope, float z, float dz,
+                      nj_ref hit)
+{
+    nj_value a[8], r;
+
+    a[0].i = scope;
+    a[1].f = 0.0f; a[2].f = 0.0f; a[3].f = z;
+    a[4].f = 0.0f; a[5].f = 0.0f; a[6].f = dz;
+    a[7].r = hit;
+    r.i = -1;
+    call(vm, group, CLS("Group"), "pick",
+         "(IFFFFFFL" CLS("RayIntersection") ";)Z", a, &r);
+    return r.i;
+}
+
+static void rules_track(nj_vm *vm, nj_ref target, int prop, float value,
+                        float weight, int comp)
+{
+    nj_ref kfs = kfs_new(vm, comp, 1, 176), ctl = make(vm, CLS("AnimationController"));
+    nj_ref f = nj_array_new(vm, "F", (nj_u4)comp);
+    nj_value a[3];
+    int k;
+
+    for (k = 0; k < comp; k++) {
+        ((float *)nj_array_data(f))[k] = value;
+    }
+    a[0].i = 0; a[1].i = 0; a[2].r = f;
+    call(vm, kfs, CLS("KeyframeSequence"), "setKeyframe", "(II[F)V", a, NULL);
+    a[0].i = 100;
+    call(vm, kfs, CLS("KeyframeSequence"), "setDuration", "(I)V", a, NULL);
+    a[0].f = weight;
+    call(vm, ctl, CLS("AnimationController"), "setWeight", "(F)V", a, NULL);
+    node_add_track(vm, target, atrack_new(vm, kfs, prop), ctl);
+}
+
+static void test_scene_rules(nj_vm *vm)
+{
+    static const nj_u1 picture[] = {
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72,
+        68, 82, 0, 0, 0, 2, 0, 0, 0, 1, 8, 3, 0, 0,
+        0, 195, 252, 143, 184, 0, 0, 0, 6, 80, 76, 84, 69, 200,
+        100, 50, 10, 20, 30, 183, 122, 171, 81, 0, 0, 0, 2, 116,
+        82, 78, 83, 255, 128, 8, 15, 179, 106, 0, 0, 0, 11, 73,
+        68, 65, 84, 120, 218, 99, 96, 96, 4, 0, 0, 4, 0, 2,
+        44, 222, 72, 173, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+        96, 130
+    };
+    nj_u1 file[1024];
+    nj_u4 mark = nj_root_mark(vm);
+    nj_ref arr, o, img, app;
+    nj_value a[8], r;
+    float *f;
+
+    printf("== model files keep every value ==\n");
+    arr = nj_root(vm, rules_bytes(vm, file, rules_file(file)));
+    check(arr && nj_array_length(arr) == 1u,
+          "a morphing mesh and its targets are not roots");
+    if (arr) {
+        nj_ref group = nj_array_get_ref(arr, 0u);
+        nj_ref mesh = rules_get(vm, group, CLS("Group"), "getChild", CLS("Node"), 0);
+        nj_ref sprite = rules_get(vm, group, CLS("Group"), "getChild", CLS("Node"), 1);
+        nj_ref w = nj_array_new(vm, "F", 1u);
+
+        o = rules_get(vm, mesh, CLS("Mesh"), "getVertexBuffer", CLS("VertexBuffer"), -1);
+        check((nj_u4)rules_int(vm, o, CLS("VertexBuffer"), "getDefaultColor", "()I", NULL) ==
+              0xFFBD0008u, "a file's default colour is ARGB");
+        check(rules_int(vm, mesh, CLS("Node"), "getScope", "()I", NULL) == 5 &&
+              rules_int(vm, mesh, CLS("Node"), "isPickingEnabled", "()Z", NULL) == 0,
+              "a file's scope and picking flag arrive");
+        a[0].r = w;
+        call(vm, mesh, CLS("MorphingMesh"), "getWeights", "([F)V", a, NULL);
+        check(rules_int(vm, mesh, CLS("MorphingMesh"), "getMorphTargetCount", "()I",
+                       NULL) == 1 && ((float *)nj_array_data(w))[0] == 0.5f,
+              "a file's morph target and weight arrive");
+        check(rules_int(vm, sprite, CLS("Sprite3D"), "isScaled", "()Z", NULL) == 1 &&
+              rules_int(vm, sprite, CLS("Sprite3D"), "getCropX", "()I", NULL) == 1 &&
+              rules_int(vm, sprite, CLS("Sprite3D"), "getCropY", "()I", NULL) == 2 &&
+              rules_int(vm, sprite, CLS("Sprite3D"), "getCropWidth", "()I", NULL) == 3 &&
+              rules_int(vm, sprite, CLS("Sprite3D"), "getCropHeight", "()I", NULL) == 4,
+              "a file's sprite keeps its crop");
+        img = rules_get(vm, sprite, CLS("Sprite3D"), "getImage", CLS("Image2D"), -1);
+        check(img && i2d_int(vm, img, "getFormat") == 99, "a file's RGB image says RGB");
+        r.f = -1.0f;
+        call(vm, group, CLS("Node"), "getAlphaFactor", "()F", NULL, &r);
+        check(r.f == 1.0f, "a node starts opaque");
+        a[0].i = 500;
+        call(vm, group, CLS("Object3D"), "animate", "(I)I", a, &r);
+        call(vm, group, CLS("Node"), "getAlphaFactor", "()F", NULL, &r);
+        check(fabsf(r.f - 0.5f) < 1e-4f, "packed key frames are unsigned");
+    }
+
+    printf("== pictures become images ==\n");
+    arr = nj_root(vm, rules_bytes(vm, picture, (nj_u4)sizeof(picture)));
+    img = arr && nj_array_length(arr) == 1u ? nj_array_get_ref(arr, 0u) : 0;
+    check(img && i2d_int(vm, img, "getFormat") == 100 &&
+          i2d_int(vm, img, "getWidth") == 2 && i2d_int(vm, img, "getHeight") == 1,
+          "Loader.load reads a PNG with a see-through colour as RGBA");
+    if (img) {
+        static const nj_u1 plain[8] = { 200, 100, 50, 255, 10, 20, 30, 255 };
+        nj_ref lcd = nj_rget(vm, img, nj_field_lookup(vm, CLS("Image2D"), "_nj_image",
+                                                      "Ljavax/microedition/lcdui/Image;", 0));
+        const nj_u1 *px;
+        int ok = 0;
+
+        check(((nj_u1 *)nj_array_data(i2d_pixels(vm, img)))[7] == 128, "with its alpha");
+        img = nj_root(vm, i2d_new_obj(vm, 99, lcd, &ok));
+        check(ok && i2d_int(vm, img, "getFormat") == 99 &&
+              i2d_matches(i2d_pixels(vm, img), plain, 8), "Image2D(RGB) drops the alpha");
+        img = nj_root(vm, i2d_new_obj(vm, 98, lcd, &ok));
+        px = (const nj_u1 *)nj_array_data(i2d_pixels(vm, img));
+        check(ok && px[4] == px[5] && px[5] == px[6] && px[4] > 17 && px[4] < 22 &&
+              px[7] == 128, "Image2D(LUMINANCE_ALPHA) turns grey and keeps the alpha");
+    }
+
+    printf("== small rules of the scene classes ==\n");
+    o = nj_root(vm, make(vm, CLS("Material")));
+    a[0].i = 1024 | 2048; a[1].i = (nj_s4)0x80112233u;
+    call(vm, o, CLS("Material"), "setColor", "(II)V", a, NULL);
+    a[0].i = 1024;
+    check(rules_int(vm, o, CLS("Material"), "getColor", "(I)I", a) == 0x112233,
+          "setColor takes several targets");
+    a[0].i = 2048;
+    check((nj_u4)rules_int(vm, o, CLS("Material"), "getColor", "(I)I", a) == 0x80112233u,
+          "and only the diffuse colour has alpha");
+    {
+        nj_ref top = nj_root(vm, make(vm, CLS("Group")));
+        nj_ref low = nj_root(vm, make(vm, CLS("Group")));
+        nj_ref bone = nj_root(vm, make(vm, CLS("Group")));
+        nj_ref body = nj_root(vm, make(vm, CLS("Group")));
+        nj_ref cam = nj_root(vm, make(vm, CLS("Camera")));
+        nj_ref xf = nj_root(vm, make(vm, CLS("Transform")));
+        nj_ref hit = nj_root(vm, make(vm, CLS("RayIntersection")));
+        nj_ref skin = nj_root(vm, rules_shape(vm, &app, body));
+        nj_ref mesh = nj_root(vm, rules_shape(vm, &app, 0));
+        nj_ref sb = nj_root(vm, nj_array_new(vm, "F", 4u));
+        nj_ref vb = rules_get(vm, mesh, CLS("Mesh"), "getVertexBuffer",
+                              CLS("VertexBuffer"), -1);
+        nj_ref bias = nj_root(vm, nj_array_new(vm, "F", 3u)), g3d;
+
+        a[0].f = 1.0f; a[1].f = 2.0f; a[2].f = 3.0f;
+        call(vm, top, CLS("Transformable"), "setTranslation", "(FFF)V", a, NULL);
+        a[0].r = low;
+        call(vm, top, CLS("Group"), "addChild", "(L" CLS("Node") ";)V", a, NULL);
+        call(vm, top, CLS("Group"), "addChild", "(L" CLS("Node") ";)V", a, NULL);
+        check(rules_int(vm, top, CLS("Group"), "getChildCount", "()I", NULL) == 1 &&
+              !nj_has_exception(vm), "adding the same child twice is allowed");
+        nj_clear_exception(vm);
+        call(vm, bone, CLS("Group"), "removeChild", "(L" CLS("Node") ";)V", a, NULL);
+        check(rules_get(vm, low, CLS("Node"), "getParent", CLS("Node"), -1) == top,
+              "removeChild leaves another group's child alone");
+        check(fabsf(node_matrix(vm, low, 3)) < 1e-6f,
+              "getCompositeTransform is the node's own matrix");
+        a[0].r = xf;
+        call(vm, top, CLS("Transformable"), "getTransform", "(L" CLS("Transform") ";)V",
+             a, NULL);
+        check(xf_elem(vm, xf, 3) == 0.0f, "getTransform leaves the translation out");
+
+        ((float *)nj_array_data(bias))[1] = 0.25f;
+        a[0].r = rules_get(vm, vb, CLS("VertexBuffer"), "getNormals",
+                           CLS("VertexArray"), -1);
+        a[0].r = sb;
+        a[0].r = nj_call_ref(vm, vb, CLS("VertexBuffer"), "getPositions",
+                             "([F)L" CLS("VertexArray") ";", a);
+        a[1].f = 0.5f; a[2].r = bias;
+        call(vm, vb, CLS("VertexBuffer"), "setPositions",
+             "(L" CLS("VertexArray") ";F[F)V", a, NULL);
+        a[0].r = sb;
+        (void)nj_call_ref(vm, vb, CLS("VertexBuffer"), "getPositions",
+                          "([F)L" CLS("VertexArray") ";", a);
+        f = (float *)nj_array_data(sb);
+        check(f[0] == 0.5f && f[1] == 0.0f && f[2] == 0.25f && f[3] == 0.0f,
+              "getPositions fills the scale and the bias");
+
+        a[0].r = bone;
+        call(vm, body, CLS("Group"), "addChild", "(L" CLS("Node") ";)V", a, NULL);
+        a[0].i = 77;
+        call(vm, bone, CLS("Object3D"), "setUserID", "(I)V", a, NULL);
+        check(rules_get(vm, skin, CLS("Object3D"), "find", CLS("Object3D"), 77) == bone,
+              "find reaches the bones of a skinned mesh");
+        a[0].r = skin;
+        call(vm, low, CLS("Group"), "addChild", "(L" CLS("Node") ";)V", a, NULL);
+        a[0].r = mesh;
+        call(vm, low, CLS("Group"), "addChild", "(L" CLS("Node") ";)V", a, NULL);
+        a[0].r = o;
+        call(vm, app, CLS("Appearance"), "setMaterial", "(L" CLS("Material") ";)V", a, NULL);
+        rules_track(vm, bone, 275, 4.0f, 1.0f, 3);
+        rules_track(vm, bone, 256, 0.5f, 1.0f, 1);
+        rules_track(vm, bone, 275, 8.0f, 0.5f, 3);
+        rules_track(vm, o, 257, 1.0f, 0.5f, 3);
+        a[0].i = 0;
+        call(vm, top, CLS("Object3D"), "animate", "(I)I", a, &r);
+        check(fabsf(node_matrix(vm, bone, 3) - 8.0f) < 1e-4f,
+              "animate reaches bones and adds the weighted tracks up");
+        a[0].i = 1024;
+        check(rules_int(vm, o, CLS("Material"), "getColor", "(I)I", a) == 0x808080,
+              "animate reaches a mesh's material");
+
+        printf("== picking ==\n");
+        a[0].i = 0;
+        call(vm, skin, CLS("Node"), "setPickingEnable", "(Z)V", a, NULL);
+        check(rules_pick(vm, top, -1, 5.0f, -2.0f, hit) == 1, "a ray hits a triangle");
+        call(vm, hit, CLS("RayIntersection"), "getDistance", "()F", NULL, &r);
+        check(fabsf(r.f - 2.5f) < 1e-5f &&
+              rules_get(vm, hit, CLS("RayIntersection"), "getIntersected", CLS("Node"),
+                        -1) == mesh, "at the right distance");
+        check(rules_pick(vm, top, -1, -5.0f, 2.0f, hit) == 0, "but not from behind");
+        check(rules_pick(vm, top, -1, 5.0f, 2.0f, hit) == 0, "nor behind its start");
+        a[0].i = 2;
+        call(vm, mesh, CLS("Node"), "setScope", "(I)V", a, NULL);
+        check(rules_pick(vm, top, 1, 5.0f, -2.0f, hit) == 0 &&
+              rules_pick(vm, top, 3, 5.0f, -2.0f, hit) == 1, "the scope decides");
+        a[0].i = 0;
+        call(vm, low, CLS("Node"), "setPickingEnable", "(Z)V", a, NULL);
+        check(rules_pick(vm, top, -1, 5.0f, -2.0f, hit) == 0,
+              "a switched off group is skipped");
+        a[0].i = 1;
+        call(vm, low, CLS("Node"), "setPickingEnable", "(Z)V", a, NULL);
+        a[0].f = 0.0f; a[1].f = 0.0f; a[2].f = 5.0f;
+        call(vm, cam, CLS("Transformable"), "setTranslation", "(FFF)V", a, NULL);
+        a[0].f = 90.0f; a[1].f = 1.0f; a[2].f = 1.0f; a[3].f = 9.0f;
+        call(vm, cam, CLS("Camera"), "setPerspective", "(FFFF)V", a, NULL);
+        a[0].r = cam;
+        call(vm, top, CLS("Group"), "addChild", "(L" CLS("Node") ";)V", a, NULL);
+        a[0].i = -1; a[1].f = 0.5f; a[2].f = 0.5f; a[3].r = cam; a[4].r = hit;
+        r.i = -1;
+        call(vm, top, CLS("Group"), "pick",
+             "(IFFL" CLS("Camera") ";L" CLS("RayIntersection") ";)Z", a, &r);
+        check(r.i == 1, "a pick through the camera hits");
+        call(vm, hit, CLS("RayIntersection"), "getDistance", "()F", NULL, &r);
+        check(fabsf(r.f - 0.5f) < 1e-4f, "halfway between the near and the far plane");
+
+        g3d = nj_call_ref(vm, 0, CLS("Graphics3D"), "getInstance",
+                          "()L" CLS("Graphics3D") ";", NULL);
+        a[0].f = 1.0f; a[1].f = 2.0f; a[2].f = 3.0f;
+        call(vm, xf, CLS("Transform"), "postTranslate", "(FFF)V", a, NULL);
+        a[0].r = cam; a[1].r = xf;
+        call(vm, g3d, CLS("Graphics3D"), "setCamera",
+             "(L" CLS("Camera") ";L" CLS("Transform") ";)V", a, NULL);
+        a[1].r = 0;
+        call(vm, g3d, CLS("Graphics3D"), "setCamera",
+             "(L" CLS("Camera") ";L" CLS("Transform") ";)V", a, NULL);
+        a[0].r = xf;
+        (void)nj_call_ref(vm, g3d, CLS("Graphics3D"), "getCamera",
+                          "(L" CLS("Transform") ";)L" CLS("Camera") ";", a);
+        check(xf_elem(vm, xf, 3) == 0.0f && xf_elem(vm, xf, 0) == 1.0f,
+              "setCamera without a transform puts the camera at the origin");
+        a[0].r = 0; a[1].r = 0;
+        call(vm, g3d, CLS("Graphics3D"), "setCamera",
+             "(L" CLS("Camera") ";L" CLS("Transform") ";)V", a, NULL);
+    }
+    {
+        nj_ref kfs = nj_root(vm, kfs_new(vm, 1, 2, 176));
+        float v = -1.0f;
+        int next = 0, ok = 0;
+
+        kfs_set_key(vm, kfs, 0, 0, 0.0f);
+        kfs_set_key(vm, kfs, 1, 500, 10.0f);
+        a[0].i = 1000;
+        call(vm, kfs, CLS("KeyframeSequence"), "setDuration", "(I)V", a, NULL);
+        a[0].i = 193;
+        call(vm, kfs, CLS("KeyframeSequence"), "setRepeatMode", "(I)V", a, NULL);
+        kfs_sample(vm, kfs, 750.0f, &v, &next, &ok);
+        check(ok && fabsf(v - 5.0f) < 1e-4f && next == 1,
+              "a looped curve runs back to its first key");
+    }
+    nj_clear_exception(vm);
+    nj_root_release(vm, mark);
+}
+
+static nj_ref layer_new(nj_vm *vm, int format, const nj_u1 *texel, int func,
+                        nj_u4 colour)
+{
+    static const int bytes[5] = { 1, 1, 2, 3, 4 };
+    int n = bytes[format - 96], ok = 0, k;
+    nj_ref px = nj_byte_array_new(vm, (nj_u4)(4 * n));
+    nj_ref img, tex = nj_object_new(vm, CLS("Texture2D"));
+    nj_value a[2];
+
+    if (!px || !tex) {
+        return 0;
+    }
+    for (k = 0; k < 4 * n; k++) {
+        ((nj_u1 *)nj_array_data(px))[k] = texel[k % n];
+    }
+    img = i2d_new_bytes(vm, format, 2, 2, px, &ok);
+    a[0].r = img;
+    call(vm, tex, CLS("Texture2D"), "<init>", "(L" CLS("Image2D") ";)V", a, NULL);
+    a[0].i = func;
+    call(vm, tex, CLS("Texture2D"), "setBlending", "(I)V", a, NULL);
+    a[0].i = (nj_s4)colour;
+    call(vm, tex, CLS("Texture2D"), "setBlendColor", "(I)V", a, NULL);
+    return ok ? tex : 0;
+}
+
+static nj_u4 layer_pixel(nj_vm *vm, i2d_canvas *c, nj_ref cm, nj_ref tex0,
+                         nj_ref tex1, int blending)
+{
+    nj_value a[5];
+
+    a[0].i = blending;
+    call(vm, cm, CLS("CompositingMode"), "setBlending", "(I)V", a, NULL);
+    a[0].i = 0; a[1].r = tex0;
+    call(vm, c->app, CLS("Appearance"), "setTexture", "(IL" CLS("Texture2D") ";)V",
+         a, NULL);
+    a[0].i = 1; a[1].r = tex1;
+    call(vm, c->app, CLS("Appearance"), "setTexture", "(IL" CLS("Texture2D") ";)V",
+         a, NULL);
+    a[0].r = c->bg;
+    call(vm, c->g3d, CLS("Graphics3D"), "clear", "(L" CLS("Background") ";)V", a, NULL);
+    a[0].r = c->vb; a[1].r = c->ib; a[2].r = c->app; a[3].r = 0; a[4].i = -1;
+    call(vm, c->g3d, CLS("Graphics3D"), "render",
+         "(L" CLS("VertexBuffer") ";L" CLS("IndexBuffer") ";L" CLS("Appearance")
+         ";L" CLS("Transform") ";I)V", a, NULL);
+    return i2d_canvas_pixel(c, 120, 160);
+}
+
+static int layer_near(nj_u4 got, int r, int g, int b)
+{
+    return abs((int)((got >> 16) & 255u) - r) <= 1 &&
+           abs((int)((got >> 8) & 255u) - g) <= 1 && abs((int)(got & 255u) - b) <= 1;
+}
+
+static void test_texture_layers(nj_vm *vm)
+{
+    static const nj_u1 rgb[3] = { 100, 200, 50 }, rgba[4] = { 100, 200, 50, 128 };
+    static const nj_u1 half[1] = { 128 }, grey[1] = { 100 };
+    nj_u4 mark = nj_root_mark(vm);
+    i2d_canvas c;
+    nj_ref cm, one, two, shift, tc, img, px;
+    nj_value a[4], r;
+    int ok = 0;
+
+    printf("== every texture function, and a second layer ==\n");
+    check(i2d_canvas_init(vm, &c), "the canvas builds");
+    cm = nj_root(vm, make(vm, CLS("CompositingMode")));
+    nj_root(vm, c.g3d); nj_root(vm, c.vb); nj_root(vm, c.ib); nj_root(vm, c.app);
+    nj_root(vm, c.bg); nj_root(vm, c.target); nj_root(vm, c.camera);
+    a[0].r = cm;
+    call(vm, c.app, CLS("Appearance"), "setCompositingMode",
+         "(L" CLS("CompositingMode") ";)V", a, NULL);
+    a[0].i = (nj_s4)0xFF508080u;
+    call(vm, c.vb, CLS("VertexBuffer"), "setDefaultColor", "(I)V", a, NULL);
+
+    one = nj_root(vm, layer_new(vm, 99, rgb, 224, 0u));
+    check(layer_near(layer_pixel(vm, &c, cm, one, 0, 68), 180, 255, 178), "ADD adds");
+    one = nj_root(vm, layer_new(vm, 99, rgb, 225, 0xFF0000u));
+    check(layer_near(layer_pixel(vm, &c, cm, one, 0, 68), 149, 28, 103),
+          "BLEND mixes in the blend colour");
+    one = nj_root(vm, layer_new(vm, 100, rgba, 226, 0u));
+    check(layer_near(layer_pixel(vm, &c, cm, one, 0, 68), 90, 164, 89),
+          "DECAL mixes by the texture's alpha");
+    one = nj_root(vm, layer_new(vm, 96, half, 228, 0u));
+    check(layer_near(layer_pixel(vm, &c, cm, one, 0, 68), 80, 128, 128),
+          "an ALPHA picture keeps the surface's colour");
+    check(layer_near(layer_pixel(vm, &c, cm, one, 0, 64), 40, 64, 64),
+          "and gives its alpha");
+
+    one = nj_root(vm, layer_new(vm, 99, rgb, 228, 0u));
+    two = nj_root(vm, layer_new(vm, 97, grey, 227, 0u));
+    check(layer_near(layer_pixel(vm, &c, cm, one, two, 68), 100, 200, 50),
+          "a second layer without coordinates is off");
+    a[0].i = 1; a[1].r = c.tcva; a[2].f = 1.0f / 64.0f; a[3].r = 0;
+    call(vm, c.vb, CLS("VertexBuffer"), "setTexCoords",
+         "(IL" CLS("VertexArray") ";F[F)V", a, NULL);
+    tc = nj_root(vm, nj_array_new(vm, "F", 3u));
+    a[0].i = 1; a[1].r = tc;
+    r.r = 0;
+    call(vm, c.vb, CLS("VertexBuffer"), "getTexCoords",
+         "(I[F)L" CLS("VertexArray") ";", a, &r);
+    check(r.r == c.tcva && ((float *)nj_array_data(tc))[0] == 1.0f / 64.0f,
+          "the second layer keeps its own coordinates");
+    check(layer_near(layer_pixel(vm, &c, cm, one, two, 68), 39, 78, 19),
+          "MODULATE of two layers");
+    two = nj_root(vm, layer_new(vm, 97, grey, 225, 0u));
+    check(layer_near(layer_pixel(vm, &c, cm, one, two, 68), 61, 122, 30),
+          "BLEND as the second layer");
+    two = nj_root(vm, layer_new(vm, 100, rgba, 228, 0u));
+    check(layer_near(layer_pixel(vm, &c, cm, one, two, 64), 50, 100, 25),
+          "REPLACE as the second layer brings its alpha");
+    check(layer_near(layer_pixel(vm, &c, cm, 0, one, 68), 100, 200, 50),
+          "the second layer alone is drawn");
+
+    px = nj_root(vm, nj_byte_array_new(vm, 12u));
+    ((nj_u1 *)nj_array_data(px))[0] = 255;
+    ((nj_u1 *)nj_array_data(px))[4] = 255;
+    ((nj_u1 *)nj_array_data(px))[6] = 255;
+    ((nj_u1 *)nj_array_data(px))[10] = 255;
+    img = nj_root(vm, i2d_new_bytes(vm, 99, 2, 2, px, &ok));
+    shift = nj_root(vm, nj_object_new(vm, CLS("Texture2D")));
+    a[0].r = img;
+    call(vm, shift, CLS("Texture2D"), "<init>", "(L" CLS("Image2D") ";)V", a, NULL);
+    a[0].i = 228;
+    call(vm, shift, CLS("Texture2D"), "setBlending", "(I)V", a, NULL);
+    (void)layer_pixel(vm, &c, cm, one, shift, 68);
+    check(layer_near(i2d_canvas_pixel(&c, 60, 160), 255, 0, 0) &&
+          layer_near(i2d_canvas_pixel(&c, 180, 160), 0, 255, 0),
+          "the second layer runs across the surface");
+    nj_clear_exception(vm);
+    nj_root_release(vm, mark);
+}
+
 int main(void)
 {
     nj_port port;
@@ -6128,18 +6705,33 @@ int main(void)
             /*
              * JSR 184's no-argument Camera has a perspective projection
              * already - 45 degrees, aspect 1, near 1, far 1000 - so a
-             * fresh Camera answers 1.  This assertion used to read 0,
+             * fresh Camera answers PERSPECTIVE.  This assertion used to read 0,
              * which is what the runtime answered when its constructor
              * left the camera with no projection at all.
              */
-            check(n.i == 1, "a fresh Camera has the default perspective");
+            check(n.i == 50, "a fresh Camera has the default perspective");
 
             a[0].f = 45.0f; a[1].f = 1.5f; a[2].f = 1.0f; a[3].f = 100.0f;
             call(vm, cam, CLS("Camera"), "setPerspective", "(FFFF)V", a, NULL);
             a[0].r = t;
             call(vm, cam, CLS("Camera"), "getProjection",
                  "(L" CLS("Transform") ";)I", a, &n);
-            check(n.i == 1, "after setPerspective: getProjection returns 1");
+            check(n.i == 50, "after setPerspective: getProjection returns PERSPECTIVE");
+            {
+                nj_ref got = nj_array_new(vm, "F", 4u);
+                float *v = (float *)nj_array_data(got);
+
+                a[0].r = got;
+                call(vm, cam, CLS("Camera"), "getProjection", "([F)I", a, &n);
+                check(n.i == 50 && v[0] == 45.0f && v[1] == 1.5f && v[2] == 1.0f && v[3] == 100.0f,
+                      "getProjection(float[]) gives the four numbers back");
+                a[0].f = 7.0f; a[1].f = 2.0f; a[2].f = 0.0f; a[3].f = 9.0f;
+                call(vm, cam, CLS("Camera"), "setParallel", "(FFFF)V", a, NULL);
+                a[0].r = got;
+                call(vm, cam, CLS("Camera"), "getProjection", "([F)I", a, &n);
+                check(n.i == 49 && v[0] == 7.0f && v[1] == 2.0f && v[2] == 0.0f && v[3] == 9.0f,
+                      "and names a parallel camera as one");
+            }
         }
     }
 
@@ -6701,7 +7293,7 @@ int main(void)
             a[0].r = xf;
             call(vm, cam, CLS("Camera"), "getProjection",
                  "(L" CLS("Transform") ";)I", a, &r);
-            check(r.i == 1 && !nj_has_exception(vm),
+            check(r.i == 48 && !nj_has_exception(vm),
                   "setGeneric makes getProjection report a matrix");
             nj_clear_exception(vm);
         }
@@ -7239,6 +7831,9 @@ int main(void)
         nj_ref pb = nj_array_new(vm, "F", 3u);
         nj_ref tb = nj_array_new(vm, "F", 3u);
         nj_value a[4];
+        nj_ref kept;
+        ((float *)nj_array_data(tb))[0] = 0.25f;
+        ((float *)nj_array_data(tb))[2] = -0.5f;
         a[0].r = NULL; a[1].f = 1.0f; a[2].r = pb;
         call(vm, vb, CLS("VertexBuffer"), "setPositions",
              "(L" CLS("VertexArray") ";F[F)V", a, NULL);
@@ -7251,10 +7846,109 @@ int main(void)
                   "_nj_scale", "[F", 0)) == NULL,
               "texture coordinates preserve default scale and zero bias with null positions");
         check(nj_iget(vm, vb, nj_field_lookup(vm, CLS("VertexBuffer"),
-                  "_nj_texScale", "F", 0)) == 0x3b800000 &&
-              nj_rget(vm, vb, nj_field_lookup(vm, CLS("VertexBuffer"),
-                  "_nj_texBias", "[F", 0)) == tb,
-              "texture coordinates retain their own scale and bias");
+                  "_nj_texScale", "F", 0)) == 0x3b800000,
+              "texture coordinates retain their own scale");
+        kept = nj_rget(vm, vb, nj_field_lookup(vm, CLS("VertexBuffer"),
+                  "_nj_texBias", "[F", 0));
+        ((float *)nj_array_data(tb))[0] = 9.0f;
+        check(kept && kept != tb && nj_array_length(kept) == 3u &&
+              ((float *)nj_array_data(kept))[0] == 0.25f &&
+              ((float *)nj_array_data(kept))[1] == 0.0f &&
+              ((float *)nj_array_data(kept))[2] == -0.5f,
+              "texture coordinates copy the bias before the caller reuses it");
+    }
+    {
+        nj_ref first = make(vm, CLS("TriangleStripArray"));
+        nj_ref second = make(vm, CLS("TriangleStripArray"));
+        nj_ref image = make(vm, CLS("Image2D"));
+        nj_ref idx = nj_array_new(vm, "I", 6u);
+        nj_ref lens = nj_array_new(vm, "I", 2u);
+        nj_ref px = nj_array_new(vm, "B", 20u);
+        nj_ref xf = make(vm, CLS("Transform"));
+        nj_ref pts = nj_array_new(vm, "F", 9u);
+        nj_ref kept, kept2;
+        nj_s4 *ip = (nj_s4 *)nj_array_data(idx);
+        nj_s4 *lp = (nj_s4 *)nj_array_data(lens);
+        float *fp = (float *)nj_array_data(pts);
+        nj_value a[4];
+        int i;
+
+        for (i = 0; i < 6; i++) { ip[i] = i; }
+        lp[0] = lp[1] = 3;
+        a[0].r = idx; a[1].r = lens;
+        call(vm, first, CLS("TriangleStripArray"), "<init>", "([I[I)V", a, NULL);
+        for (i = 0; i < 6; i++) { ip[i] = 10 + i; }
+        a[0].i = 4; a[1].r = lens;
+        call(vm, second, CLS("TriangleStripArray"), "<init>", "(I[I)V", a, NULL);
+        lp[0] = lp[1] = 77;
+        kept = nj_rget(vm, first, nj_field_lookup(vm, CLS("IndexBuffer"),
+                  "_nj_ib_data", "[I", 0));
+        check(kept && kept != idx && nj_array_length(kept) == 6u &&
+              ((nj_s4 *)nj_array_data(kept))[0] == 0 &&
+              ((nj_s4 *)nj_array_data(kept))[5] == 5,
+              "a strip array copies its indices before the caller reuses them");
+        kept = nj_rget(vm, first, nj_field_lookup(vm, CLS("TriangleStripArray"),
+                  "_nj_lengths", "[I", 0));
+        kept2 = nj_rget(vm, second, nj_field_lookup(vm, CLS("TriangleStripArray"),
+                  "_nj_lengths", "[I", 0));
+        check(kept && kept2 && ((nj_s4 *)nj_array_data(kept))[1] == 3 &&
+              ((nj_s4 *)nj_array_data(kept2))[1] == 3,
+              "both strip constructors copy the strip lengths");
+
+        ((nj_s1 *)nj_array_data(px))[0] = 5;
+        a[0].i = 100; a[1].i = 2; a[2].i = 2; a[3].r = px;
+        call(vm, image, CLS("Image2D"), "<init>", "(III[B)V", a, NULL);
+        ((nj_s1 *)nj_array_data(px))[0] = 6;
+        kept = nj_rget(vm, image, nj_field_lookup(vm, CLS("Image2D"),
+                  "_nj_pixels", "[B", 0));
+        check(kept && kept != px && nj_array_length(kept) == 16u &&
+              ((nj_s1 *)nj_array_data(kept))[0] == 5,
+              "an image copies its pixels before the caller reuses them");
+
+        {
+            nj_ref top = make(vm, CLS("Group")), eye = make(vm, CLS("Group"));
+            nj_ref aim = make(vm, CLS("Group")), at = make(vm, CLS("Transform"));
+            nj_value b[4];
+            float *m;
+
+            call(vm, top, CLS("Group"), "<init>", "()V", NULL, NULL);
+            call(vm, eye, CLS("Group"), "<init>", "()V", NULL, NULL);
+            call(vm, aim, CLS("Group"), "<init>", "()V", NULL, NULL);
+            call(vm, at, CLS("Transform"), "<init>", "()V", NULL, NULL);
+            b[0].r = eye;
+            call(vm, top, CLS("Group"), "addChild", "(L" CLS("Node") ";)V", b, NULL);
+            b[0].r = aim;
+            call(vm, top, CLS("Group"), "addChild", "(L" CLS("Node") ";)V", b, NULL);
+            b[0].f = 1.0f; b[1].f = 2.0f; b[2].f = 3.0f;
+            call(vm, eye, CLS("Transformable"), "setTranslation", "(FFF)V", b, NULL);
+            b[0].f = 11.0f;
+            call(vm, aim, CLS("Transformable"), "setTranslation", "(FFF)V", b, NULL);
+            b[0].r = aim; b[1].i = 145; b[2].r = top; b[3].i = 147;
+            call(vm, eye, CLS("Node"), "setAlignment",
+                 "(L" CLS("Node") ";IL" CLS("Node") ";I)V", b, NULL);
+            b[0].r = NULL;
+            call(vm, top, CLS("Node"), "align", "(L" CLS("Node") ";)V", b, NULL);
+            b[0].r = at;
+            call(vm, eye, CLS("Transformable"), "getCompositeTransform",
+                 "(L" CLS("Transform") ";)V", b, NULL);
+            m = (float *)nj_array_data(nj_rget(vm, at, nj_field_lookup(vm, CLS("Transform"),
+                "_nj_m", "[F", 0)));
+            check(fabsf(m[2] - 1.0f) < 1e-5f && fabsf(m[6]) < 1e-5f && fabsf(m[10]) < 1e-5f,
+                  "align() turns the Z axis towards the target");
+            check(fabsf(m[5] - 1.0f) < 1e-5f && fabsf(m[8] + 1.0f) < 1e-5f &&
+                  m[3] == 1.0f && m[7] == 2.0f && m[11] == 3.0f,
+                  "align() keeps Y up and leaves the position alone");
+        }
+        call(vm, xf, CLS("Transform"), "<init>", "()V", NULL, NULL);
+        a[0].f = 10.0f; a[1].f = 20.0f; a[2].f = 30.0f;
+        call(vm, xf, CLS("Transform"), "postTranslate", "(FFF)V", a, NULL);
+        for (i = 0; i < 9; i++) { fp[i] = (i % 4 == 3) ? 1.0f : (float)i; }
+        a[0].r = pts;
+        call(vm, xf, CLS("Transform"), "transform", "([F)V", a, NULL);
+        check(fp[0] == 10.0f && fp[1] == 21.0f && fp[2] == 32.0f && fp[3] == 1.0f &&
+              fp[4] == 14.0f && fp[5] == 25.0f && fp[6] == 36.0f && fp[7] == 1.0f &&
+              fp[8] == 8.0f,
+              "transform() moves every vector in the array");
     }
     /* ---- a file's VertexArray bytes reach the Java object -------------- */
     {
@@ -7511,7 +8205,7 @@ int main(void)
             pa[0].r = xf2; r.i = 0;
             call(vm, cam, CLS("Camera"), "getProjection",
                  "(L" CLS("Transform") ";)I", pa, &r);
-            check(r.i == 1, "the camera reports a projection after setPerspective");
+            check(r.i == 50, "the camera reports a projection after setPerspective");
             {
                 nj_ref marr = nj_rget(vm, xf2, nj_field_lookup(vm, CLS("Transform"),
                                                                "_nj_m", "[F", 0));
@@ -7965,6 +8659,7 @@ int main(void)
                                 a[0].r = mesh; a[1].r = xf;
                                 call(vm, g3d, CLS("Graphics3D"), "render",
                                      "(L" CLS("Node") ";L" CLS("Transform") ";)V", a, NULL);
+                                want |= 0xFF000000u;
                                 got = ((const nj_u4 *)nj_array_data(pixels))[9 * 16 + 6];
                                 snprintf(label, sizeof(label),
                                          "LINEAR %d %s %s: expected %08X, got %08X",
@@ -8472,6 +9167,8 @@ int main(void)
     test_texcoord_extreme_first(vm);
     test_mesh_foreign_vertex_buffer(vm);
     test_mesh_submesh_bounds(vm);
+    test_scene_rules(vm);
+    test_texture_layers(vm);
     test_constant_seeds(vm);
 
     /* The file format calls type 18 Sprite; the titles call the class

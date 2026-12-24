@@ -583,6 +583,13 @@ static void test_arcs(tctx *t)
     PX(t, &ts, 8, 21, C_WHITE, "pie wedge excludes lower left");
     PX(t, &ts, 23, 12, C_WHITE, "pixel centre just outside the wedge");
 
+    ts_clear(&ts, C_WHITE);
+    nj_gfx_fill_arc(&g, 0, 0, 24, 24, 90, -90);
+    PX(t, &ts, 21, 8, C_BLACK, "clockwise pie wedge upper right");
+    PX(t, &ts, 8, 3, C_WHITE, "clockwise pie wedge excludes upper left");
+    PX(t, &ts, 21, 21, C_WHITE, "clockwise pie wedge excludes lower right");
+    PX(t, &ts, 8, 21, C_WHITE, "clockwise pie wedge excludes lower left");
+
     /* A 360 degree fill is the whole ellipse. */
     ts_clear(&ts, C_WHITE);
     nj_gfx_fill_arc(&g, 0, 0, 24, 24, 0, 360);

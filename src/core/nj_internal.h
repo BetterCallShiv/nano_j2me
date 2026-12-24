@@ -1087,6 +1087,7 @@ struct nj_vm {
      * target.  NULL when nothing is queued; owned by the M3G module.
      */
     void   *m3g_journal;
+    nj_u1   m3g_deep_tracks;
     /*
      * Resident-session bookkeeping for the physical depth.  hd_depth_epoch is
      * bumped whenever the CPU writes the HD depth keys; a session records the

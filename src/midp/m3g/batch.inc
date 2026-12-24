@@ -3,7 +3,7 @@
  * A per-triangle cut would race on overlapping geometry. */
 enum { M3G_BATCH_SIZE = 32 };
 typedef struct {
-    float xy[6], st[6], inv[3];
+    float xy[6], st[12], inv[3];
     double depth[3];
     nj_u4 rgb[3], rgb2[3];
 } m3g_command;

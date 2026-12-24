@@ -14,6 +14,7 @@ typedef struct {
         dxr, dxgc, dxb, dxa;
     m3g_z zi;
     int fog_state;
+    const float *st, *inv;
 } m3g_span;
 
 #if NJ_M3G_FAST_PATHS
@@ -407,7 +408,7 @@ static nj_u4 sw_span_flat_texargb(const m3g_span *p)
                 tg = sw_div255(tg * fg);
                 tb = sw_div255(tb * fb);
                 z[o] = key;
-                c = (ta << 24) | (tr << 16) | (tg << 8) | tb;
+                c = 0xFF000000u | (tr << 16) | (tg << 8) | tb;
                 memcpy(drow, &c, sizeof(c));
                 drawn = 1u;
             }
@@ -467,10 +468,7 @@ static nj_u4 sw_span_flat_texargb(const m3g_span *p)
                     drawn = 1u;
                     continue;
                 }
-                if (!awrite) {
-                    c = (c & 0x00FFFFFFu) |
-                        (m3g_pixel_read(drow, format) & 0xFF000000u);
-                }
+                c |= 0xFF000000u;
                 memcpy(drow, &c, sizeof(c));
                 drawn = 1u;
             }
@@ -526,9 +524,7 @@ static nj_u4 sw_span_flat_texargb(const m3g_span *p)
                 drawn = 1u;
                 continue;
             }
-            if (!awrite) {
-                c = (c & 0x00FFFFFFu) | (m3g_pixel_read(drow, format) & 0xFF000000u);
-            }
+            c |= 0xFF000000u;
             memcpy(drow, &c, sizeof(c));
             drawn = 1u;
         }
@@ -927,5 +923,72 @@ static nj_u4 sw_span(const m3g_span *p)
             }
             drawn = 1u;
         }
+    return drawn;
+}
+
+static nj_u4 sw_span_env(const m3g_span *p)
+{
+    m3g_sw *sw = p->sw;
+    const m3g_sw *two = sw->two;
+    m3g_z zi = p->zi;
+    nj_u1 *drow = p->drow;
+    nj_size o = p->o;
+    nj_u4 drawn = 0u;
+    float pg = p->pg, ph = p->ph, pk = p->pk;
+    float rr = p->rr, rgc = p->rgc, rbc = p->rbc, ra = p->ra;
+    float h = 0.0f, k = 0.0f, dxh = 0.0f, dxk = 0.0f;
+    int px;
+
+    if (two) {
+        const float *st = p->st + 6, *inv = p->inv;
+        float fx = (float)p->xl + 0.5f, fy = (float)p->py + 0.5f;
+        float e0 = (p->x1 - p->x0) * (fy - p->y0) - (p->y1 - p->y0) * (fx - p->x0);
+        float e1 = (p->x2 - p->x1) * (fy - p->y1) - (p->y2 - p->y1) * (fx - p->x1);
+        float e2 = (p->x0 - p->x2) * (fy - p->y2) - (p->y0 - p->y2) * (fx - p->x2);
+        float d0 = p->y0 - p->y1, d1 = p->y1 - p->y2, d2 = p->y2 - p->y0;
+
+        h = e1 * st[0] * inv[0] + e2 * st[2] * inv[1] + e0 * st[4] * inv[2];
+        k = e1 * st[1] * inv[0] + e2 * st[3] * inv[1] + e0 * st[5] * inv[2];
+        dxh = d1 * st[0] * inv[0] + d2 * st[2] * inv[1] + d0 * st[4] * inv[2];
+        dxk = d1 * st[1] * inv[0] + d2 * st[3] * inv[1] + d0 * st[5] * inv[2];
+    }
+    for (px = p->xl; px <= p->xr; px++, o++, drow += p->bpp, pg += p->dxg,
+         ph += p->dxh, pk += p->dxk, h += dxh, k += dxk, rr += p->dxr,
+         rgc += p->dxgc, rbc += p->dxb, ra += p->dxa) {
+        nj_s4 key = p->depth_constant ? p->constant_key
+                                      : m3g_z_next(&zi, px - p->xl);
+        nj_u4 c = p->flat, ca;
+
+        if (key <= 0 || (p->dtest && key < p->z[o])) {
+            continue;
+        }
+        if (p->gouraud) {
+            c = (c & 0xFF000000u) | ((nj_u4)(rr * p->ia + 0.5f) << 16) |
+                ((nj_u4)(rgc * p->ia + 0.5f) << 8) | (nj_u4)(rbc * p->ia + 0.5f);
+        }
+        if (p->alpha_ramp) {
+            float a = ra * p->ia + 0.5f;
+
+            c = (c & 0x00FFFFFFu) |
+                ((a < 0.0f ? 0u : a > 255.0f ? 255u : (nj_u4)a) << 24);
+        }
+        c = sw_env(sw, c, sw_texel(sw, ph / pg, pk / pg, 0xFFFFFFFFu));
+        if (two) {
+            c = sw_env(two, c, sw_texel(two, h / pg, k / pg, 0xFFFFFFFFu));
+        }
+        c = sw_fog_d(sw, p->area / pg, c);
+        ca = c >> 24;
+        if (sw->athresh > 0 && (nj_s4)ca < sw->athresh) {
+            continue;
+        }
+        if (p->dwrite) {
+            p->z[o] = key;
+        }
+        if (sw->blend != 68 && (ca < 255u || sw->blend != 64)) {
+            c = sw_blend(c, m3g_pixel_read(drow, p->format), sw->blend, sw->awrite);
+        }
+        m3g_pixel_write(drow, p->format, c);
+        drawn = 1u;
+    }
     return drawn;
 }

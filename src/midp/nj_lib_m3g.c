@@ -125,7 +125,7 @@ static nj_u4 m3g_file_extent(const nj_u1 *p, nj_u4 n)
  */
 static nj_u4 m3g_rgb(const nj_u1 *p)
 {
-    return 0xFF000000u | ((nj_u4)p[0] << 16) | ((nj_u4)p[1] << 8) | (nj_u4)p[2];
+    return ((nj_u4)p[0] << 16) | ((nj_u4)p[1] << 8) | (nj_u4)p[2];
 }
 
 static nj_u4 m3g_rgba(const nj_u1 *p)
@@ -164,12 +164,18 @@ static nj_u4 m3g_xform_data(const nj_u1 *data, nj_u4 len)
 
 static nj_u4 m3g_node_data(const nj_u1 *data, nj_u4 len)
 {
-    nj_u4 base = 12u + 10u;             /* the Object3D header, then the prefix */
+    nj_u4 at = m3g_xform_data(data, len) + 1u;
 
-    if (len > 12u && (data[12] & 0x01u)) {
-        base += 40u;
+    if (at >= len) {
+        return 0u;
     }
-    return base;
+    at += (data[at] & 0x01u) ? 65u : 1u;
+    at += 7u;
+    if (at >= len) {
+        return 0u;
+    }
+    at += (data[at] & 0x01u) ? 11u : 1u;
+    return at <= len ? at : 0u;
 }
 
 #define M3G_FAIL(...)                                                     \
@@ -225,6 +231,7 @@ static nj_u4 m3g_node_data(const nj_u1 *data, nj_u4 len)
 #define NJ_M3G_T_POLYGON_MODE     8u
 #define NJ_M3G_T_IMAGE2D         10u
 #define NJ_M3G_T_MESH            14u
+#define NJ_M3G_T_MORPHING_MESH   15u
 #define NJ_M3G_T_SKINNED_MESH    16u
 #define NJ_M3G_T_VERTEX_ARRAY    20u
 #define NJ_M3G_T_VERTEX_BUFFER   21u
@@ -258,6 +265,43 @@ static float bits2f(nj_s4 i)
     union { float f; nj_s4 i; } u;
     u.i = i;
     return u.f;
+}
+
+static void m3g_node_state(const nj_u1 *data, nj_u4 len, nj_m3g_fields *out)
+{
+    nj_u4 at = m3g_xform_data(data, len) + 1u;
+    nj_u4 k;
+
+    if (!m3g_node_data(data, len)) {
+        return;
+    }
+    if (data[at] & 0x01u) {
+        for (k = 0u; k < 16u; k++) {
+            out->node_general[k] = bits2f((nj_s4)le32(data + at + 1u + 4u * k));
+        }
+        out->node_flags |= NJ_M3G_NODE_GENERAL;
+        at += 64u;
+    }
+    if (!data[at + 1u]) {
+        out->node_flags |= NJ_M3G_NODE_HIDDEN;
+    }
+    if (!data[at + 2u]) {
+        out->node_flags |= NJ_M3G_NODE_NOPICK;
+    }
+    out->node_scope = le32(data + at + 4u);
+    if (out->node_scope != 0xFFFFFFFFu) {
+        out->node_flags |= NJ_M3G_NODE_SCOPE;
+    }
+    if (data[at + 3u] != 255u) {
+        out->node_flags |= NJ_M3G_NODE_ALPHA;
+        out->node_alpha = data[at + 3u];
+    }
+    if (data[at + 8u] & 0x01u) {
+        out->node_align[0] = data[at + 9u];
+        out->node_align[1] = data[at + 10u];
+        out->node_align_ref[0] = le32(data + at + 11u);
+        out->node_align_ref[1] = le32(data + at + 15u);
+    }
 }
 
 #if NJ_ENABLE_M3G
@@ -559,6 +603,10 @@ nj_status nj_m3g_decode_object(const nj_u1 *data, nj_u4 len, nj_u1 type,
         out->data_len = 40u;
     }
 
+    if (m3g_type_is_node(type)) {
+        m3g_node_state(data, len, out);
+    }
+
     switch (type) {
     case NJ_M3G_T_ANIMATION_CONTROLLER: {
         /*
@@ -721,9 +769,9 @@ nj_status nj_m3g_decode_object(const nj_u1 *data, nj_u4 len, nj_u1 type,
          * when it consumes the object exactly; anything else is left
          * undecoded, so an untextured surface still draws.
          */
-        nj_u4 fmt, bpp, pal;
+        nj_u4 fmt, bpp, pal, need, have;
 
-        if (len < 30u) {
+        if (len < 22u) {
             out->decoded = 0u;
             return NJ_OK;
         }
@@ -732,18 +780,28 @@ nj_status nj_m3g_decode_object(const nj_u1 *data, nj_u4 len, nj_u1 type,
         out->a = fmt;
         out->b = le32(data + 14u);
         out->c = le32(data + 18u);
+        if (data[13]) {
+            out->decoded = (len == 22u && fmt >= 96u && fmt <= 100u &&
+                            out->b != 0u && out->b <= 4096u &&
+                            out->c != 0u && out->c <= 4096u) ? 1u : 0u;
+            return NJ_OK;
+        }
+        if (len < 30u) {
+            out->decoded = 0u;
+            return NJ_OK;
+        }
         pal = le32(data + 22u);
         if (out->b == 0u || out->b > 4096u || out->c == 0u || out->c > 4096u) {
             out->decoded = 0u;
             return NJ_OK;
         }
-        if (pal == 0u) {
-            if (len != 30u + out->b * out->c * bpp) {
-                out->decoded = 0u;
-                return NJ_OK;
-            }
-        } else if (pal % bpp != 0u || pal > 4u * 1024u ||
-                   len != 30u + pal + out->b * out->c) {
+        if (pal % bpp != 0u || pal > 4u * 1024u || len < 30u + pal) {
+            out->decoded = 0u;
+            return NJ_OK;
+        }
+        need = out->b * out->c * (pal ? 1u : bpp);
+        have = len - 30u - pal;
+        if (have < need || (have != need && le32(data + 26u + pal) != have)) {
             out->decoded = 0u;
             return NJ_OK;
         }
@@ -769,12 +827,13 @@ nj_status nj_m3g_decode_object(const nj_u1 *data, nj_u4 len, nj_u1 type,
          * and a title that looks its mesh up by userID called addChild(null) -
          * which is 毁灭战士3_10598 failing to start.
          */
-        if (len >= 26u) {
-            nj_u4 n = le32(data + 22u);
+        {
+            nj_u4 base = m3g_node_data(data, len);
+            nj_u4 n = (base && len - base >= 12u) ? le32(data + base) : 0u;
             if ((n > 0u) && (n <= 4096u) &&
-                (22u + 4u + 4u * n + 8u == len)) {
+                (base + 4u + 4u * n + 8u == len)) {
                 nj_u4 k;
-                out->ref_off = 26u;
+                out->ref_off = base + 4u;
                 out->nrefs = (n < (nj_u4)NJ_M3G_MAX_REFS) ? n
                                                           : (nj_u4)NJ_M3G_MAX_REFS;
                 out->nrefs_total = n;
@@ -787,11 +846,12 @@ nj_status nj_m3g_decode_object(const nj_u1 *data, nj_u4 len, nj_u1 type,
                    they are kept so that getActiveCamera() and getBackground()
                    can answer instead of the title finding the camera by
                    scanning the children itself. */
-                out->b = le32(data + 26u + 4u * n);
-                out->c = le32(data + 30u + 4u * n);
+                out->b = le32(data + base + 4u + 4u * n);
+                out->c = le32(data + base + 8u + 4u * n);
             }
         }
         break;
+    case NJ_M3G_T_MORPHING_MESH:
     case NJ_M3G_T_MESH:
         /*
          * A Mesh is a Node followed by the vertex buffer it draws from and its
@@ -814,39 +874,39 @@ nj_status nj_m3g_decode_object(const nj_u1 *data, nj_u4 len, nj_u1 type,
          * rest keep their vertex buffer and no submeshes, which is where they
          * are today.
          */
-        if (len >= 0x20u) {
-            nj_u4 base = 0x10u;
-            nj_u4 vb, nsub;
+        {
+            nj_u4 base = m3g_node_data(data, len);
 
-            if ((data[12] & 0x01u) != 0u) {
-                base += 40u;
-            }
-            if (base + 14u <= len && le32(data + base) == 0xFFFFFFFFu) {
-                vb = le32(data + base + 6u);
-                nsub = le32(data + base + 10u);
-                if (nsub <= (nj_u4)(NJ_M3G_MAX_REFS / 2u) &&
-                    len == base + 14u + 8u * nsub) {
-                    nj_u4 k;
-                    int usable = 1;
+            if (base && len - base >= 8u) {
+                nj_u4 nsub = le32(data + base + 4u);
+                nj_u4 rest = len - base - 8u;
+                nj_u4 k;
 
-                    for (k = 0u; k < nsub && usable; k++) {
-                        nj_u4 ib = le32(data + base + 14u + 8u * k);
-                        nj_u4 app = le32(data + base + 18u + 8u * k);
-
-                        if (ib == 0u || app == 0u) {
-                            usable = 0;
-                        } else {
-                            out->refs[2u * k] = ib;
-                            out->refs[2u * k + 1u] = app;
-                        }
-                    }
-                    if (usable) {
-                        out->a = vb;
-                        out->b = nsub;
-                        out->nrefs = 2u * nsub;
-                        out->decoded = 1u;
-                    }
+                if (nsub > rest / 8u) {
+                    break;
                 }
+                rest -= 8u * nsub;
+                if (type == NJ_M3G_T_MESH ? rest != 0u :
+                    (rest < 4u || (rest - 4u) % 8u != 0u ||
+                     le32(data + len - rest) != (rest - 4u) / 8u)) {
+                    break;
+                }
+                if (type == NJ_M3G_T_MORPHING_MESH && rest > 4u) {
+                    out->data = data + len - rest + 4u;
+                    out->data_len = rest - 4u;
+                }
+                out->a = le32(data + base);
+                out->b = nsub;
+                out->ref_off = base + 8u;
+                out->nrefs = 2u * nsub;
+                if (out->nrefs > (nj_u4)NJ_M3G_MAX_REFS) {
+                    out->nrefs_total = out->nrefs;
+                    out->nrefs = (nj_u4)NJ_M3G_MAX_REFS;
+                }
+                for (k = 0u; k < out->nrefs; k++) {
+                    out->refs[k] = le32(data + out->ref_off + 4u * k);
+                }
+                out->decoded = 1u;
             }
         }
         break;
@@ -886,6 +946,15 @@ nj_status nj_m3g_decode_object(const nj_u1 *data, nj_u4 len, nj_u1 type,
                     out->refs[10] = le32(data + 60u);
                     out->refs[11] = le32(data + 64u);   /* texCoordScale bits */
                 }
+                if (texn > 1u) {
+                    nj_u4 k;
+
+                    out->refs[4] = le32(data + 68u);
+                    out->nrefs = 5u;
+                    for (k = 0u; k < 4u; k++) {
+                        out->f[k] = bits2f((nj_s4)le32(data + 72u + 4u * k));
+                    }
+                }
                 out->refs[NJ_M3G_MAX_REFS - 4u] = le32(data + 20u);  /* bias */
                 out->refs[NJ_M3G_MAX_REFS - 3u] = le32(data + 24u);
                 out->refs[NJ_M3G_MAX_REFS - 2u] = le32(data + 28u);
@@ -895,7 +964,7 @@ nj_status nj_m3g_decode_object(const nj_u1 *data, nj_u4 len, nj_u1 type,
                    setDefaultColor() writes this field, but a file's value was
                    dropped here, so an untextured, uncoloured, material-less
                    surface drew black instead of the colour it authored. */
-                out->d = le32(data + 12u);
+                out->d = m3g_rgba(data + 12u);
                 out->decoded = 1u;
             }
         }
@@ -991,36 +1060,23 @@ nj_status nj_m3g_decode_object(const nj_u1 *data, nj_u4 len, nj_u1 type,
          * tail is still accepted as a plain Mesh - a model must never become
          * invisible because its rig is malformed, so it draws in bind pose.
          */
-        if (len >= 0x20u) {
-            nj_u4 base = 0x10u;
+        {
+            nj_u4 base = m3g_node_data(data, len);
             nj_u4 vb, nsub;
 
-            if ((data[12] & 0x01u) != 0u) {
-                base += 40u;
-            }
-            if (base + 14u <= len && le32(data + base) == 0xFFFFFFFFu &&
-                len >= base + 14u) {
-                vb = le32(data + base + 6u);
-                nsub = le32(data + base + 10u);
+            if (base && len - base >= 8u) {
+                vb = le32(data + base);
+                nsub = le32(data + base + 4u);
                 if (vb != 0u && nsub >= 1u &&
                     nsub <= (nj_u4)(NJ_M3G_MAX_REFS / 2u) &&
-                    nsub <= (len - base - 14u) / 8u) {
-                    nj_u4 at = base + 14u + 8u * nsub;
+                    nsub <= (len - base - 8u) / 8u) {
+                    nj_u4 at = base + 8u + 8u * nsub;
                     nj_u4 k;
-                    int usable = 1;
 
-                    for (k = 0u; k < nsub && usable; k++) {
-                        nj_u4 ib = le32(data + base + 14u + 8u * k);
-                        nj_u4 app = le32(data + base + 18u + 8u * k);
-
-                        if (ib == 0u || app == 0u) {
-                            usable = 0;
-                        } else {
-                            out->refs[2u * k] = ib;
-                            out->refs[2u * k + 1u] = app;
-                        }
+                    for (k = 0u; k < 2u * nsub; k++) {
+                        out->refs[k] = le32(data + base + 8u + 4u * k);
                     }
-                    if (usable) {
+                    {
                         out->a = vb;
                         out->b = nsub;
                         out->nrefs = 2u * nsub;
@@ -1126,6 +1182,10 @@ nj_status nj_m3g_decode_object(const nj_u1 *data, nj_u4 len, nj_u1 type,
         out->nrefs = 1u;
         out->b = (nj_u4)data[20] | ((nj_u4)data[21] << 8) |
                  ((nj_u4)data[38] << 16) | ((nj_u4)data[39] << 17);
+        out->refs[8] = le32(data + 22);
+        out->refs[9] = le32(data + 26);
+        out->refs[10] = le32(data + 30);
+        out->refs[11] = le32(data + 34);
         break;
     case NJ_M3G_T_CAMERA: {
         nj_u4 base = m3g_node_data(data, len);
@@ -1138,7 +1198,7 @@ nj_status nj_m3g_decode_object(const nj_u1 *data, nj_u4 len, nj_u1 type,
          * consume their object exactly under one of these two shapes.
          */
         if (len == base + 17u) {
-            out->a = 1u;                         /* perspective */
+            out->a = data[base] == 49u ? 2u : 1u;
             out->f[0] = bits2f((nj_s4)le32(data + base + 1u));   /* fovy */
             out->f[1] = bits2f((nj_s4)le32(data + base + 5u));   /* aspect */
             out->f[2] = bits2f((nj_s4)le32(data + base + 9u));   /* near */
@@ -1245,6 +1305,10 @@ nj_status nj_m3g_decode_object(const nj_u1 *data, nj_u4 len, nj_u1 type,
         out->refs[1] = le32(data + base + 4u);   /* appearance */
         out->nrefs = 2u;
         out->a = data[base + 8u];                /* isScaled */
+        out->refs[8] = le32(data + base + 9u);
+        out->refs[9] = le32(data + base + 13u);
+        out->refs[10] = le32(data + base + 17u);
+        out->refs[11] = le32(data + base + 21u);
         break;
     }
     default:
@@ -1428,7 +1492,7 @@ static nj_status m3g_scan_objects(nj_vm *vm, const nj_u1 *p, nj_u4 n,
                         f->b > 0u && f->d > 0u && f->nrefs_total == 0u) {
                         const nj_u1 *sd = body + at + 5u;
                         nj_u4 sh = m3g_object_header_size(sd, olen);
-                        nj_u4 base = 0x10u, slen;
+                        nj_u4 base, slen;
 
                         if (sh < NJ_M3G_OBJECT_HEADER || sh > olen) {
                             M3G_SCAN_FAIL("truncated SkinnedMesh header");
@@ -1438,15 +1502,13 @@ static nj_status m3g_scan_objects(nj_vm *vm, const nj_u1 *p, nj_u4 n,
                         if (slen <= 12u) {
                             M3G_SCAN_FAIL("truncated SkinnedMesh node");
                         }
-                        if ((sd[12] & 0x01u) != 0u) {
-                            base += 40u;
-                        }
-                        if (base > slen || slen - base < 14u ||
-                            f->b > (slen - base - 14u) / 8u) {
+                        base = m3g_node_data(sd, slen);
+                        if (!base || slen - base < 8u ||
+                            f->b > (slen - base - 8u) / 8u) {
                             M3G_SCAN_FAIL("truncated SkinnedMesh submeshes");
                         }
                         {
-                            nj_u4 sat = base + 14u + 8u * f->b;
+                            nj_u4 sat = base + 8u + 8u * f->b;
                             nj_u4 ntr, bytes, k;
                             nj_u4 *rec;
 
@@ -1484,8 +1546,10 @@ static nj_status m3g_scan_objects(nj_vm *vm, const nj_u1 *p, nj_u4 n,
                             f->nrefs_total = (nj_u4)NJ_M3G_MAX_REFS;
                         } else {
                             nj_u4 k;
+                            nj_u4 skip = m3g_object_header_size(body + at + 5u, olen) -
+                                         NJ_M3G_OBJECT_HEADER;
                             for (k = 0u; k < want; k++) {
-                                more[k] = le32(body + at + 5u + f->ref_off +
+                                more[k] = le32(body + at + 5u + skip + f->ref_off +
                                                4u * ((nj_u4)NJ_M3G_MAX_REFS + k));
                             }
                             f->extra = more;
@@ -1639,6 +1703,8 @@ nj_status nj_m3g_objects_probe(const nj_u1 *p, nj_u4 n, nj_u4 *count,
  */
 static nj_field *m3g_fof(nj_vm *vm, const char *cls, const char *name,
                          const char *desc);
+static int m3g_is_a(nj_vm *vm, nj_ref o, const char *cls);
+static nj_ref m3g_image_rgba(nj_vm *vm, nj_ref img);
 
 /* Keep mutability in the existing format word, not another per-image field.
  * Pixel uploads must not change it, and every format consumer masks it out. */
@@ -1649,6 +1715,26 @@ static nj_s4 m3g_image_format(nj_vm *vm, nj_ref image)
     return (nj_s4)((nj_u4)nj_iget(vm, image,
                    m3g_fof(vm, NJ_C_IMAGE2D, "_nj_fmt", "I")) &
                    M3G_IMAGE_FORMAT_MASK);
+}
+
+#define M3G_IMAGE_WIDE 0x200u
+static nj_s4 m3g_image_layout(nj_vm *vm, nj_ref image)
+{
+    nj_u4 f = (nj_u4)nj_iget(vm, image,
+                             m3g_fof(vm, NJ_C_IMAGE2D, "_nj_fmt", "I"));
+
+    return (f & M3G_IMAGE_WIDE) ? 100 : (nj_s4)(f & M3G_IMAGE_FORMAT_MASK);
+}
+
+static const char *m3g_kind(nj_ref o)
+{
+    const nj_class *c = o ? o->cls : NULL;
+
+    while (c && (!c->name ||
+                 strncmp(c->name, "javax/microedition/m3g/", 23u) != 0)) {
+        c = c->super;
+    }
+    return c ? c->name : NULL;
 }
 
 /*
@@ -1960,6 +2046,33 @@ static void xable_set_file_xform(nj_vm *vm, nj_ref obj, const nj_u1 *data)
     xable_recompose(vm, obj);
 }
 
+static void m3g_set_node_state(nj_vm *vm, nj_ref obj, const nj_m3g_fields *f)
+{
+    if (f->node_flags & NJ_M3G_NODE_GENERAL) {
+        float *px = xable_part(vm, obj, "_nj_x");
+
+        if (px) {
+            memcpy(px, f->node_general, sizeof(f->node_general));
+            xable_recompose(vm, obj);
+        }
+    }
+    if (f->node_flags & NJ_M3G_NODE_HIDDEN) {
+        nj_iput(vm, obj, nj_field_lookup(vm, NJ_C_NODE, "_nj_hidden", "Z", 0), 1);
+    }
+    if (f->node_flags & NJ_M3G_NODE_NOPICK) {
+        nj_iput(vm, obj, nj_field_lookup(vm, NJ_C_NODE, "_nj_pick", "Z", 0), 2);
+    }
+    if (f->node_flags & NJ_M3G_NODE_SCOPE) {
+        nj_iput(vm, obj, nj_field_lookup(vm, NJ_C_NODE, "_nj_scope", "I", 0),
+                (nj_s4)~f->node_scope);
+    }
+    if (f->node_flags & NJ_M3G_NODE_ALPHA) {
+        nj_iput(vm, obj, nj_field_lookup(vm, NJ_C_NODE, "_nj_alpha", "F", 0),
+                f2bits((float)f->node_alpha / 255.0f));
+        nj_iput(vm, obj, nj_field_lookup(vm, NJ_C_NODE, "_nj_alphaSet", "Z", 0), 1);
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Transform                                                           */
 /* ------------------------------------------------------------------ */
@@ -2092,7 +2205,8 @@ NJFN(m3g_xf_transform)
 {
     nj_ref v = NJ_ARG_REF(args, 0);
     float *m = mat_of(vm, NJ_THIS(args), NJ_C_XFORM, "_nj_m");
-    float in[4], out[4];
+    float *p, out[4];
+    nj_u4 k, count;
     int i, j;
 
     if (!v || v->length < 4) {
@@ -2102,19 +2216,17 @@ NJFN(m3g_xf_transform)
     if (!m) {
         return NJ_OK;
     }
-    in[0] = ((float *)v->u.bytes)[0];
-    in[1] = ((float *)v->u.bytes)[1];
-    in[2] = ((float *)v->u.bytes)[2];
-    in[3] = ((float *)v->u.bytes)[3];
-    for (i = 0; i < 4; i++) {
-        float sum = 0.0f;
-        for (j = 0; j < 4; j++) {
-            sum += m[i * 4 + j] * in[j];
+    p = (float *)v->u.bytes;
+    count = v->length / 4u;
+    for (k = 0u; k < count; k++, p += 4) {
+        for (i = 0; i < 4; i++) {
+            float sum = 0.0f;
+            for (j = 0; j < 4; j++) {
+                sum += m[i * 4 + j] * p[j];
+            }
+            out[i] = sum;
         }
-        out[i] = sum;
-    }
-    for (i = 0; i < 4; i++) {
-        ((float *)v->u.bytes)[i] = out[i];
+        memcpy(p, out, sizeof(out));
     }
     return NJ_OK;
 }
@@ -2135,6 +2247,144 @@ NJFN(m3g_userID_set)
             nj_field_lookup(vm, NJ_C_O3D, "_nj_userID", "I", 0),
             NJ_ARG_INT(args, 0));
     return NJ_OK;
+}
+
+typedef int (*m3g_ref_fn)(nj_vm *vm, nj_ref ref, void *ud);
+
+static int m3g_each_item(nj_vm *vm, nj_ref vec, m3g_ref_fn fn, void *ud)
+{
+    nj_value n, a, e;
+    nj_s4 i;
+
+    if (!vec) {
+        return 1;
+    }
+    if (nj_call(vm, vec, NJ_C_VECTOR, "size", "()I", NULL, &n) != NJ_OK) {
+        return 0;
+    }
+    for (i = 0; i < n.i; i++) {
+        a.i = i;
+        if (nj_call(vm, vec, NJ_C_VECTOR, "elementAt", "(I)Ljava/lang/Object;",
+                    &a, &e) != NJ_OK) {
+            return 0;
+        }
+        if (e.r && !fn(vm, e.r, ud)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int m3g_each_ref(nj_vm *vm, nj_ref self, m3g_ref_fn fn, void *ud)
+{
+    static const struct {
+        const char *cls;
+        const char *fld;
+        const char *desc;
+    } table[] = {
+        { NJ_C_WORLD,    "_nj_cam",       "L" NJ_C_CAMERA ";" },
+        { NJ_C_WORLD,    "_nj_bg",        "L" NJ_C_BG ";" },
+        { NJ_C_SPRITE3D, "_nj_img",       "L" NJ_C_IMAGE2D ";" },
+        { NJ_C_SPRITE3D, "_nj_app",       "L" NJ_C_APPEAR ";" },
+        { NJ_C_MESH,     "_nj_vb",        "L" NJ_C_VBUF ";" },
+        { NJ_C_SKIN,     "_nj_skeleton",  "L" NJ_C_GROUP ";" },
+        { NJ_C_APPEAR,   "_nj_mat",       "L" NJ_C_MAT ";" },
+        { NJ_C_APPEAR,   "_nj_pm",        "L" NJ_C_POLY ";" },
+        { NJ_C_APPEAR,   "_nj_cm",        "L" NJ_C_COMP ";" },
+        { NJ_C_APPEAR,   "_nj_fog",       "L" NJ_C_FOG ";" },
+        { NJ_C_APPEAR,   "_nj_tex0",      "L" NJ_C_TEX2D ";" },
+        { NJ_C_APPEAR,   "_nj_tex1",      "L" NJ_C_TEX2D ";" },
+        { NJ_C_TEX2D,    "_nj_img",       "L" NJ_C_IMAGE2D ";" },
+        { NJ_C_BG,       "_nj_img",       "L" NJ_C_IMAGE2D ";" },
+        { NJ_C_ATRACK,   "_nj_kfs",       "L" NJ_C_KFS ";" },
+        { NJ_C_ATRACK,   "_nj_ctl",       "L" NJ_C_ACTL ";" },
+        { NJ_C_VBUF,     "_nj_positions", "L" NJ_C_VARR ";" },
+        { NJ_C_VBUF,     "_nj_normals",   "L" NJ_C_VARR ";" },
+        { NJ_C_VBUF,     "_nj_colors",    "L" NJ_C_VARR ";" },
+        { NJ_C_VBUF,     "_nj_tex0",      "L" NJ_C_VARR ";" },
+        { NJ_C_VBUF,     "_nj_tex1",      "L" NJ_C_VARR ";" }
+    };
+    nj_ref ref, list;
+    nj_u4 i, k;
+
+    if (!m3g_each_item(vm, nj_rget(vm, self, m3g_fof(vm, NJ_C_O3D, "_nj_tracks",
+                                                     "L" NJ_C_VECTOR ";")),
+                       fn, ud)) {
+        return 0;
+    }
+    if (m3g_is_a(vm, self, NJ_C_GROUP) &&
+        !m3g_each_item(vm, nj_rget(vm, self, m3g_fof(vm, NJ_C_GROUP, "_nj_kids",
+                                                     "L" NJ_C_VECTOR ";")),
+                       fn, ud)) {
+        return 0;
+    }
+    if (m3g_is_a(vm, self, NJ_C_MESH)) {
+        if (!m3g_each_item(vm, nj_rget(vm, self, m3g_fof(vm, NJ_C_MESH,
+                                                         "_nj_subs",
+                                                         "L" NJ_C_VECTOR ";")),
+                           fn, ud)) {
+            return 0;
+        }
+        list = nj_rget(vm, self, m3g_fof(vm, NJ_C_MESH, "_nj_ibs",
+                                         "[L" NJ_C_IBUF ";"));
+        for (k = 0u; list && k < nj_array_length(list); k++) {
+            ref = nj_array_get_ref(list, k);
+            if (ref && !fn(vm, ref, ud)) {
+                return 0;
+            }
+        }
+        ref = list ? 0 : nj_rget(vm, self, m3g_fof(vm, NJ_C_MESH, "_nj_ib",
+                                                   "L" NJ_C_IBUF ";"));
+        if (ref && !fn(vm, ref, ud)) {
+            return 0;
+        }
+    }
+    if (m3g_is_a(vm, self, NJ_C_MORPH)) {
+        list = nj_rget(vm, self, m3g_fof(vm, NJ_C_MORPH, "_nj_morphs",
+                                         "[L" NJ_C_VBUF ";"));
+        for (k = 0u; list && k < nj_array_length(list); k++) {
+            ref = nj_array_get_ref(list, k);
+            if (ref && !fn(vm, ref, ud)) {
+                return 0;
+            }
+        }
+    }
+    for (i = 0u; i < sizeof(table) / sizeof(table[0]); i++) {
+        if (!m3g_is_a(vm, self, table[i].cls)) {
+            continue;
+        }
+        ref = nj_rget(vm, self, m3g_fof(vm, table[i].cls, table[i].fld,
+                                        table[i].desc));
+        if (ref && !fn(vm, ref, ud)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+typedef struct {
+    nj_ref got;
+    nj_s4 id;
+    int depth;
+} m3g_find_state;
+
+static int m3g_find_step(nj_vm *vm, nj_ref obj, void *ud)
+{
+    m3g_find_state *s = (m3g_find_state *)ud;
+    int go;
+
+    if (s->depth > 64 || !nj_heap_owns(vm, obj)) {
+        return 1;
+    }
+    if (nj_iget(vm, obj, nj_field_lookup(vm, NJ_C_O3D, "_nj_userID", "I", 0)) ==
+        s->id) {
+        s->got = obj;
+        return 0;
+    }
+    s->depth++;
+    go = m3g_each_ref(vm, obj, m3g_find_step, s);
+    s->depth--;
+    return go;
 }
 
 /*
@@ -2232,8 +2482,19 @@ static nj_ref find_in_table(nj_vm *vm, nj_ref world, nj_s4 id)
 NJFN(m3g_find)
 {
     nj_ref got = find_by_id(vm, NJ_THIS(args), NJ_ARG_INT(args, 0), 0);
+
     if (!got) {
         got = find_in_table(vm, NJ_THIS(args), NJ_ARG_INT(args, 0));
+    }
+    if (!got) {
+        m3g_find_state s = { 0, 0, 0 };
+
+        s.id = NJ_ARG_INT(args, 0);
+        (void)m3g_find_step(vm, NJ_THIS(args), &s);
+        got = s.got;
+        if (!got && vm->exception) {
+            return NJ_ERR;
+        }
     }
     ret->r = got;
     return NJ_OK;
@@ -2477,6 +2738,9 @@ NJFN(m3g_track_add)
     if (!v) {
         return nj_throw_oom(vm);
     }
+    if (!m3g_is_a(vm, NJ_THIS(args), NJ_C_NODE)) {
+        vm->m3g_deep_tracks = 1u;
+    }
     a[0].r = NJ_ARG_REF(args, 0);
     if (nj_call(vm, v, NJ_C_VECTOR, "addElement", "(Ljava/lang/Object;)V",
                 a, &n) != NJ_OK) {
@@ -2680,7 +2944,7 @@ static int m3g_anim_ctl_time(nj_vm *vm, nj_ref ctl, nj_s4 time,
  * because the JSR says it is not running at this time.
  */
 static int m3g_anim_track(nj_vm *vm, nj_ref track, nj_s4 time,
-                          float *vals, float *w, nj_s4 *validity,
+                          nj_s4 *comp, float *w, nj_s4 *validity,
                           nj_ref scratch)
 {
     nj_ref seq = nj_rget(vm, track, m3g_fof(vm, NJ_C_ATRACK,
@@ -2691,16 +2955,17 @@ static int m3g_anim_track(nj_vm *vm, nj_ref track, nj_s4 time,
     nj_s4 ncomp, sample_validity, ctl_validity = 0x7FFFFFFF;
     float seq_t = (float)time;
 
-    if (!seq || !sd) {
+    if (!seq || !ctl || !sd) {
         return 0;
     }
     ncomp = nj_iget(vm, seq, m3g_fof(vm, NJ_C_KFS, "_nj_ncomp", "I"));
-    if (ncomp < 1 || ncomp > 4) {
+    if (ncomp < 1 || (nj_u4)ncomp > nj_array_length(scratch)) {
         return 0;
     }
-    sd[0] = 0.0f; sd[1] = 0.0f; sd[2] = 0.0f; sd[3] = 0.0f;
+    memset(sd, 0, nj_array_length(scratch) * sizeof(float));
+    *comp = ncomp;
     *w = 1.0f;
-    if (ctl) {
+    {
         float speed;
 
         if (!m3g_anim_ctl_time(vm, ctl, time, &seq_t, w, &ctl_validity)) {
@@ -2727,8 +2992,6 @@ static int m3g_anim_track(nj_vm *vm, nj_ref track, nj_s4 time,
                 ctl_validity = world;
             }
         }
-    } else {
-        sample_validity = m3g_anim_sample(vm, seq, seq_t, scratch);
     }
     if (ctl_validity < *validity) {
         *validity = ctl_validity;
@@ -2736,13 +2999,155 @@ static int m3g_anim_track(nj_vm *vm, nj_ref track, nj_s4 time,
     if (sample_validity > 0 && sample_validity < *validity) {
         *validity = sample_validity;
     }
-    vals[0] = sd[0]; vals[1] = sd[1]; vals[2] = sd[2]; vals[3] = sd[3];
     return 1;
 }
 
 /* Apply one blended value to the node's component transform. */
-static int m3g_anim_apply(nj_vm *vm, nj_ref self, nj_s4 prop, const float *v)
+static nj_u4 m3g_anim_byte(float v)
 {
+    return !(v > 0.0f) ? 0u : (v >= 1.0f ? 255u : (nj_u4)(v * 255.0f + 0.5f));
+}
+
+static float m3g_anim_clamp(float v, float top)
+{
+    return !(v > 0.0f) ? 0.0f : (v > top ? top : v);
+}
+
+static int m3g_anim_colour(nj_vm *vm, nj_ref obj, const char *cls,
+                           const char *field, const float *v, int alpha)
+{
+    nj_field *f = m3g_fof(vm, cls, field, "I");
+    nj_u4 c;
+
+    if (!f) {
+        return 0;
+    }
+    c = (nj_u4)nj_iget(vm, obj, f);
+    if (alpha) {
+        c = (c & 0x00FFFFFFu) | (m3g_anim_byte(v[0]) << 24);
+    } else {
+        c = (c & 0xFF000000u) | (m3g_anim_byte(v[0]) << 16) |
+            (m3g_anim_byte(v[1]) << 8) | m3g_anim_byte(v[2]);
+    }
+    nj_iput(vm, obj, f, (nj_s4)c);
+    return 1;
+}
+
+static int m3g_anim_float(nj_vm *vm, nj_ref obj, const char *cls,
+                          const char *field, const char *desc, float v)
+{
+    nj_field *f = m3g_fof(vm, cls, field, desc);
+
+    if (!f) {
+        return 0;
+    }
+    nj_iput(vm, obj, f, f2bits(v));
+    return 1;
+}
+
+static int m3g_anim_crop(nj_vm *vm, nj_ref obj, const char *cls, const float *v,
+                         nj_s4 comp)
+{
+    static const char *names[4] = { "_nj_cropX", "_nj_cropY",
+                                    "_nj_cropW", "_nj_cropH" };
+    nj_s4 i, n = comp >= 4 ? 4 : 2;
+
+    for (i = 0; i < n; i++) {
+        float c = v[i] > -32768.0f ? (v[i] < 32767.0f ? v[i] : 32767.0f)
+                                   : -32768.0f;
+
+        nj_iput(vm, obj, m3g_fof(vm, cls, names[i], "I"),
+                (nj_s4)floorf(c + 0.5f));
+    }
+    return 1;
+}
+
+static int m3g_anim_value(nj_vm *vm, nj_ref self, nj_s4 prop, const float *v,
+                          nj_s4 comp)
+{
+    if (m3g_is_a(vm, self, NJ_C_MAT)) {
+        switch (prop) {
+        case 256: return m3g_anim_colour(vm, self, NJ_C_MAT, "_nj_c_dif", v, 1);
+        case 257: return m3g_anim_colour(vm, self, NJ_C_MAT, "_nj_c_amb", v, 0);
+        case 261: return m3g_anim_colour(vm, self, NJ_C_MAT, "_nj_c_dif", v, 0);
+        case 262: return m3g_anim_colour(vm, self, NJ_C_MAT, "_nj_c_emi", v, 0);
+        case 271: return m3g_anim_float(vm, self, NJ_C_MAT, "_nj_shininess", "F",
+                                        m3g_anim_clamp(v[0], 128.0f));
+        case 272: return m3g_anim_colour(vm, self, NJ_C_MAT, "_nj_c_spec", v, 0);
+        default: return 0;
+        }
+    }
+    if (m3g_is_a(vm, self, NJ_C_FOG)) {
+        switch (prop) {
+        case 258: return m3g_anim_colour(vm, self, NJ_C_FOG, "_nj_color", v, 0);
+        case 260: return m3g_anim_float(vm, self, NJ_C_FOG, "_nj_density", "F",
+                                        v[0] > 0.0f ? v[0] : 0.0f);
+        case 263: return m3g_anim_float(vm, self, NJ_C_FOG, "_nj_far", "F", v[0]);
+        case 267: return m3g_anim_float(vm, self, NJ_C_FOG, "_nj_near", "F", v[0]);
+        default: return 0;
+        }
+    }
+    if (m3g_is_a(vm, self, NJ_C_BG)) {
+        switch (prop) {
+        case 256: return m3g_anim_colour(vm, self, NJ_C_BG, "_nj_color", v, 1);
+        case 258: return m3g_anim_colour(vm, self, NJ_C_BG, "_nj_color", v, 0);
+        case 259: return m3g_anim_crop(vm, self, NJ_C_BG, v, comp);
+        default: return 0;
+        }
+    }
+    if (m3g_is_a(vm, self, NJ_C_VBUF)) {
+        return prop == 256 || prop == 258
+            ? m3g_anim_colour(vm, self, NJ_C_VBUF, "_nj_defColor", v, prop == 256)
+            : 0;
+    }
+    if (m3g_is_a(vm, self, NJ_C_TEX2D)) {
+        return prop == 258
+            ? m3g_anim_colour(vm, self, NJ_C_TEX2D, "_nj_blendcolor", v, 0) : 0;
+    }
+    if (prop == 269 && m3g_is_a(vm, self, NJ_C_NODE)) {
+        nj_iput(vm, self, m3g_fof(vm, NJ_C_NODE, "_nj_pick", "Z"),
+                v[0] >= 0.5f ? 1 : 2);
+        return 1;
+    }
+    if (m3g_is_a(vm, self, NJ_C_LIGHT)) {
+        switch (prop) {
+        case 258: return m3g_anim_colour(vm, self, NJ_C_LIGHT, "_nj_color", v, 0);
+        case 265: return m3g_anim_float(vm, self, NJ_C_LIGHT, "_nj_intensity", "F",
+                                        v[0]);
+        case 273: return m3g_anim_float(vm, self, NJ_C_LIGHT, "_nj_spotAngle", "F",
+                                        m3g_anim_clamp(v[0], 90.0f));
+        case 274: return m3g_anim_float(vm, self, NJ_C_LIGHT, "_nj_spotExp", "F",
+                                        m3g_anim_clamp(v[0], 128.0f));
+        default: return 0;
+        }
+    }
+    if (m3g_is_a(vm, self, NJ_C_CAMERA)) {
+        int persp = nj_iget(vm, self, m3g_fof(vm, NJ_C_CAMERA, "_nj_is_persp", "Z"));
+
+        switch (prop) {
+        case 263: return m3g_anim_float(vm, self, NJ_C_CAMERA, "_nj_far", "I", v[0]);
+        case 264: return m3g_anim_float(vm, self, NJ_C_CAMERA,
+                                        persp ? "_nj_fovy" : "_nj_height", "I", v[0]);
+        case 267: return m3g_anim_float(vm, self, NJ_C_CAMERA, "_nj_near", "I", v[0]);
+        default: return 0;
+        }
+    }
+    if (prop == 259 && m3g_is_a(vm, self, NJ_C_SPRITE3D)) {
+        return m3g_anim_crop(vm, self, NJ_C_SPRITE3D, v, comp);
+    }
+    return 0;
+}
+
+static int m3g_anim_apply(nj_vm *vm, nj_ref self, nj_s4 prop, const float *v,
+                          nj_s4 comp)
+{
+    if ((prop == 275 || prop == 268 || prop == 270) &&
+        !m3g_is_a(vm, self, NJ_C_XABLE)) {
+        return 0;
+    }
+    if (prop == 276 && !m3g_is_a(vm, self, NJ_C_NODE)) {
+        return 0;
+    }
     if (prop == 275) {                                    /* TRANSLATION */
         float *t = xable_part(vm, self, "_nj_t");
 
@@ -2787,7 +3192,7 @@ static int m3g_anim_apply(nj_vm *vm, nj_ref self, nj_s4 prop, const float *v)
         mat_set_scale(sc, v[0], v[1], v[2]);
         return 1;
     }
-    if (prop == 256) {                                    /* ALPHA */
+    if (prop == 256 && m3g_is_a(vm, self, NJ_C_NODE)) {                                    /* ALPHA */
         /* Node alpha is a plain scalar field; the sprite path reads it one
            ancestor at a time (a mesh's alpha only shows through blending). */
         nj_field *af = m3g_fof(vm, NJ_C_NODE, "_nj_alpha", "F");
@@ -2808,37 +3213,126 @@ static int m3g_anim_apply(nj_vm *vm, nj_ref self, nj_s4 prop, const float *v)
                 on ? 0 : 1);
         return 1;
     }
-    if (prop == 258) {                                    /* COLOR */
-        /*
-         * AnimationTrack.COLOR: three components in 0..1, scaled to the eight
-         * bits a colour is packed in.  Only Background, Fog and Light define
-         * a colour a track may animate; the alpha byte is not part of this
-         * property (a Background animates it with ALPHA) and is preserved.
-         * The renderer reads the same fields the setColor() natives write:
-         * Background's clear colour, Light's colour in jr_lit() and Fog's
-         * (fog is decoded but no corpus object uses it).
-         */
-        const char *cls = m3g_is_a(vm, self, NJ_C_BG) ? NJ_C_BG
-                        : m3g_is_a(vm, self, NJ_C_LIGHT) ? NJ_C_LIGHT
-                        : m3g_is_a(vm, self, NJ_C_FOG) ? NJ_C_FOG : NULL;
-        nj_u4 rgb;
+    return m3g_anim_value(vm, self, prop, v, comp);
+}
 
-        if (!cls) {
-            return 0;
-        }
-        rgb = ((nj_u4)(v[0] < 0.0f ? 0 : (v[0] > 1.0f ? 255 : (nj_s4)(v[0] * 255.0f + 0.5f))) << 16) |
-              ((nj_u4)(v[1] < 0.0f ? 0 : (v[1] > 1.0f ? 255 : (nj_s4)(v[1] * 255.0f + 0.5f))) << 8) |
-               (nj_u4)(v[2] < 0.0f ? 0 : (v[2] > 1.0f ? 255 : (nj_s4)(v[2] * 255.0f + 0.5f)));
-        {
-            nj_s4 cur = nj_iget(vm, self,
-                                m3g_fof(vm, cls, "_nj_color", "I"));
+static nj_s4 m3g_vec_size(nj_vm *vm, nj_ref vec)
+{
+    nj_value n;
 
-            nj_iput(vm, self, m3g_fof(vm, cls, "_nj_color", "I"),
-                    (nj_s4)(((nj_u4)cur & 0xFF000000u) | rgb));
-        }
-        return 1;
+    n.i = 0;
+    if (vec && nj_call(vm, vec, NJ_C_VECTOR, "size", "()I", NULL, &n) != NJ_OK) {
+        (void)nj_take_exception(vm);
+        return 0;
     }
-    return 0;
+    return n.i;
+}
+
+static nj_ref m3g_vec_at(nj_vm *vm, nj_ref vec, nj_s4 i)
+{
+    nj_value a, e;
+
+    a.i = i;
+    e.r = 0;
+    if (nj_call(vm, vec, NJ_C_VECTOR, "elementAt", "(I)Ljava/lang/Object;",
+                &a, &e) != NJ_OK) {
+        (void)nj_take_exception(vm);
+        return 0;
+    }
+    return e.r;
+}
+
+#define M3G_TRACK_BATCH 64
+
+static void m3g_animate_morph(nj_vm *vm, nj_ref self, const nj_ref *list,
+                              const nj_s4 *props, nj_s4 n, nj_s4 time,
+                              nj_s4 *validity)
+{
+    float sum[64], total = 0.0f;
+    nj_u4 mark = nj_root_mark(vm), k, len;
+    nj_ref weights = nj_rget(vm, self, m3g_fof(vm, NJ_C_MORPH, "_nj_weights", "[F"));
+    nj_ref wide = weights ? nj_array_new(vm, "F", 64u) : 0;
+    nj_s4 i, comp = 0;
+
+    if (!wide) {
+        (void)nj_take_exception(vm);
+        return;
+    }
+    wide = nj_root(vm, wide);
+    memset(sum, 0, sizeof(sum));
+    for (i = 0; i < n; i++) {
+        float w = 0.0f;
+
+        if (props[i] != 266 ||
+            !m3g_anim_track(vm, list[i], time, &comp, &w, validity, wide)) {
+            continue;
+        }
+        for (k = 0u; k < 64u; k++) {
+            sum[k] += ((const float *)nj_array_data(wide))[k] * w;
+        }
+        total += w;
+    }
+    if (total > 0.0f) {
+        len = nj_array_length(weights);
+        for (k = 0u; k < len; k++) {
+            ((float *)nj_array_data(weights))[k] = k < 64u ? sum[k] : 0.0f;
+        }
+    }
+    nj_root_release(vm, mark);
+}
+
+static void m3g_animate_tracks(nj_vm *vm, nj_ref self, nj_ref tracks, nj_s4 time,
+                               nj_ref scratch, nj_s4 *validity)
+{
+    nj_ref list[M3G_TRACK_BATCH];
+    nj_s4 props[M3G_TRACK_BATCH];
+    nj_s4 n = m3g_vec_size(vm, tracks), i, j;
+    int composed = 0;
+
+    if (n > M3G_TRACK_BATCH) {
+        n = M3G_TRACK_BATCH;
+    }
+    for (i = 0; i < n; i++) {
+        list[i] = m3g_vec_at(vm, tracks, i);
+        props[i] = list[i] ? nj_iget(vm, list[i], m3g_fof(vm, NJ_C_ATRACK,
+                                                          "_nj_prop", "I")) : 0;
+    }
+    for (i = 0; i < n; i++) {
+        float sum[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        float total = 0.0f;
+        nj_s4 prop = props[i], comp = 0;
+
+        if (!prop) {
+            continue;
+        }
+        if (prop == 266 && m3g_is_a(vm, self, NJ_C_MORPH)) {
+            m3g_animate_morph(vm, self, list, props, n, time, validity);
+        }
+        for (j = i; j < n; j++) {
+            float w = 0.0f;
+            nj_u4 c;
+
+            if (props[j] != prop) {
+                continue;
+            }
+            props[j] = 0;
+            if (prop == 266 || !m3g_anim_track(vm, list[j], time, &comp, &w,
+                                               validity, scratch)) {
+                continue;
+            }
+            for (c = 0u; c < 4u; c++) {
+                sum[c] += ((const float *)nj_array_data(scratch))[c] * w;
+            }
+            total += w;
+        }
+        if (total > 0.0f && m3g_anim_apply(vm, self, prop, sum, comp) &&
+            (prop == 275 || prop == 268 || prop == 270)) {
+            composed = 1;
+        }
+    }
+    if (composed) {
+        xable_recompose(vm, self);
+    }
 }
 
 /*
@@ -2851,129 +3345,59 @@ static int m3g_anim_apply(nj_vm *vm, nj_ref self, nj_s4 prop, const float *v)
 static nj_s4 m3g_animate_object(nj_vm *vm, nj_ref self, nj_s4 time,
                                 nj_ref scratch, unsigned depth)
 {
-    nj_s4 validity = 0x7FFFFFFF;
-    nj_ref tracks;
-    int composed = 0;
+    static const struct {
+        const char *cls;
+        const char *fld;
+        const char *desc;
+    } deep[] = {
+        { NJ_C_MESH,     "_nj_vb",   "L" NJ_C_VBUF ";" },
+        { NJ_C_APPEAR,   "_nj_mat",  "L" NJ_C_MAT ";" },
+        { NJ_C_APPEAR,   "_nj_fog",  "L" NJ_C_FOG ";" },
+        { NJ_C_APPEAR,   "_nj_tex0", "L" NJ_C_TEX2D ";" },
+        { NJ_C_APPEAR,   "_nj_tex1", "L" NJ_C_TEX2D ";" },
+        { NJ_C_WORLD,    "_nj_bg",   "L" NJ_C_BG ";" },
+        { NJ_C_SPRITE3D, "_nj_app",  "L" NJ_C_APPEAR ";" }
+    };
+    nj_s4 validity = 0x7FFFFFFF, i, v;
+    nj_ref tracks, list = 0;
 
-    /*
-     * A file can name a child list that closes a loop: the loader links a
-     * Group's children from raw references and, unlike Group.addChild(), has
-     * no ancestor test to refuse an edge that would make the graph cyclic.
-     * The render walks stop at depth 32 for exactly this reason.  animate()
-     * walks the same graph and used to recurse without a bound, so a crafted
-     * or damaged .m3g killed the runtime with a stack overflow the first time
-     * a title animated its scene.
-     */
-    if (depth > 32u) {
+    if (!self || depth > 32u) {
         return validity;
     }
-
     if (m3g_is_a(vm, self, NJ_C_GROUP)) {
-        nj_ref kids = nj_rget(vm, self, m3g_fof(vm, NJ_C_GROUP,
-                                                "_nj_kids", "L" NJ_C_VECTOR ";"));
-        nj_value n;
-
-        if (kids) {
-            if (nj_call(vm, kids, NJ_C_VECTOR, "size", "()I", NULL, &n) != NJ_OK) {
-                (void)nj_take_exception(vm);
-                n.i = 0;
-            }
-            for (; n.i > 0; n.i--) {
-                nj_value a[5], e;
-
-                a[0].i = n.i - 1;
-                if (nj_call(vm, kids, NJ_C_VECTOR, "elementAt",
-                            "(I)Ljava/lang/Object;", a, &e) == NJ_OK && e.r) {
-                    nj_s4 v = m3g_animate_object(vm, e.r, time, scratch,
-                                                depth + 1u);
-                    if (v < validity) {
-                        validity = v;
-                    }
-                }
+        list = nj_rget(vm, self, m3g_fof(vm, NJ_C_GROUP,
+                                         "_nj_kids", "L" NJ_C_VECTOR ";"));
+    } else if (m3g_is_a(vm, self, NJ_C_SKIN)) {
+        validity = m3g_animate_object(vm, nj_rget(vm, self, m3g_fof(vm, NJ_C_SKIN,
+                                      "_nj_skeleton", "L" NJ_C_GROUP ";")),
+                                      time, scratch, depth + 1u);
+    }
+    if (vm->m3g_deep_tracks && m3g_is_a(vm, self, NJ_C_MESH)) {
+        list = nj_rget(vm, self, m3g_fof(vm, NJ_C_MESH,
+                                         "_nj_subs", "L" NJ_C_VECTOR ";"));
+    }
+    for (i = m3g_vec_size(vm, list) - 1; i >= 0; i--) {
+        v = m3g_animate_object(vm, m3g_vec_at(vm, list, i), time, scratch,
+                               depth + 1u);
+        if (v < validity) {
+            validity = v;
+        }
+    }
+    for (i = 0; vm->m3g_deep_tracks &&
+                i < (nj_s4)(sizeof(deep) / sizeof(deep[0])); i++) {
+        if (m3g_is_a(vm, self, deep[i].cls)) {
+            v = m3g_animate_object(vm, nj_rget(vm, self, m3g_fof(vm, deep[i].cls,
+                                                deep[i].fld, deep[i].desc)),
+                                   time, scratch, depth + 1u);
+            if (v < validity) {
+                validity = v;
             }
         }
     }
-
     tracks = nj_rget(vm, self, m3g_fof(vm, NJ_C_O3D, "_nj_tracks",
                                        "L" NJ_C_VECTOR ";"));
     if (tracks) {
-        nj_value n;
-        nj_s4 i = 0;
-
-        if (nj_call(vm, tracks, NJ_C_VECTOR, "size", "()I", NULL, &n) != NJ_OK) {
-            (void)nj_take_exception(vm);
-            n.i = 0;
-        }
-        while (i < n.i) {
-            nj_value a[5], e;
-            nj_ref track;
-            nj_s4 prop, j;
-            float sum[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-            float wsum = 0.0f;
-
-            a[0].i = i;
-            if (nj_call(vm, tracks, NJ_C_VECTOR, "elementAt",
-                        "(I)Ljava/lang/Object;", a, &e) != NJ_OK || !e.r) {
-                (void)nj_take_exception(vm);
-                i++;
-                continue;
-            }
-            track = e.r;
-            prop = nj_iget(vm, track, m3g_fof(vm, NJ_C_ATRACK, "_nj_prop", "I"));
-            for (j = i; j < n.i; j++) {
-                nj_value aj[5], ej;
-                nj_ref tj;
-                float vals[4], w = 0.0f;
-
-                aj[0].i = j;
-                if (nj_call(vm, tracks, NJ_C_VECTOR, "elementAt",
-                            "(I)Ljava/lang/Object;", aj, &ej) != NJ_OK || !ej.r) {
-                    (void)nj_take_exception(vm);
-                    break;
-                }
-                tj = ej.r;
-                if (j > i &&
-                    nj_iget(vm, tj, m3g_fof(vm, NJ_C_ATRACK, "_nj_prop", "I")) != prop) {
-                    break;
-                }
-                if (prop != 275 && prop != 268 && prop != 270 &&
-                    prop != 256 && prop != 276 && prop != 258) {
-                    continue;         /* a property this engine leaves alone */
-                }
-                if (!m3g_anim_track(vm, tj, time, vals, &w, &validity, scratch)) {
-                    continue;
-                }
-                if (w > 0.0f) {
-                    nj_u4 c;
-                    for (c = 0u; c < 4u; c++) {
-                        sum[c] += vals[c] * w;
-                    }
-                    wsum += w;
-                }
-            }
-            if (wsum > 0.0f && (prop == 275 || prop == 268 || prop == 270 ||
-                                prop == 256 || prop == 276 || prop == 258)) {
-                float inv = 1.0f / wsum;
-                nj_u4 c;
-
-                for (c = 0u; c < 4u; c++) {
-                    sum[c] *= inv;
-                }
-                if (m3g_anim_apply(vm, self, prop, sum)) {
-                    /* Only the component transform needs recomposing; ALPHA,
-                       VISIBILITY and COLOR write plain fields, and their
-                       targets (a Background, a Light, a Fog) are not even
-                       Transformables. */
-                    if (prop == 275 || prop == 268 || prop == 270) {
-                        composed = 1;
-                    }
-                }
-            }
-            i = (j > i) ? j : i + 1;
-        }
-    }
-    if (composed) {
-        xable_recompose(vm, self);
+        m3g_animate_tracks(vm, self, tracks, time, scratch, &validity);
     }
     return validity;
 }
@@ -3041,8 +3465,9 @@ NJFN(m3g_xable_setTransform)
 
 NJFN(m3g_xable_getTransform)
 {
-    float *s = mat_of(vm, NJ_THIS(args), NJ_C_XABLE, "_nj_m");
+    float *s = xable_part(vm, NJ_THIS(args), "_nj_x");
     float *d = mat_of(vm, NJ_ARG_REF(args, 0), NJ_C_XFORM, "_nj_m");
+
     if (s && d) {
         memcpy(d, s, sizeof(float) * NJ_MF);
     }
@@ -3187,46 +3612,16 @@ NJFN(m3g_xable_postRotate)
     return NJ_OK;
 }
 
-/*
- * getCompositeTransform: this node's matrix with every ancestor's applied, so
- * a part can find out where it ended up.  The parent chain is walked upwards
- * and each parent multiplies from the left; the depth cap is there because a
- * parent chain that somehow became a cycle would otherwise never end, and a
- * transform that is wrong is better than a runtime that hangs.
- */
 #define NJ_M3G_MAX_DEPTH 64
 
 NJFN(m3g_xable_getCompositeTransform)
 {
-    float acc[NJ_MF], tmp[NJ_MF];
-    nj_ref out = NJ_ARG_REF(args, 0);
-    float *dst = mat_of(vm, out, NJ_C_XFORM, "_nj_m");
-    nj_ref node = NJ_THIS(args);
-    float *own;
-    int depth = 0;
+    float *own = mat_of(vm, NJ_THIS(args), NJ_C_XABLE, "_nj_m");
+    float *dst = mat_of(vm, NJ_ARG_REF(args, 0), NJ_C_XFORM, "_nj_m");
 
-    if (!dst) {
-        return NJ_OK;
+    if (own && dst) {
+        memcpy(dst, own, sizeof(float) * NJ_MF);
     }
-    own = mat_of(vm, node, NJ_C_XABLE, "_nj_m");
-    if (own) {
-        memcpy(acc, own, sizeof(acc));
-    } else {
-        mat_identity(acc);
-    }
-    node = nj_rget(vm, node, nj_field_lookup(vm, NJ_C_NODE, "_nj_parent",
-                                             "L" NJ_C_NODE ";", 0));
-    while (node && depth < NJ_M3G_MAX_DEPTH) {
-        float *pm = mat_of(vm, node, NJ_C_XABLE, "_nj_m");
-        if (pm) {
-            mat_mul(pm, acc, tmp);
-            memcpy(acc, tmp, sizeof(acc));
-        }
-        node = nj_rget(vm, node, nj_field_lookup(vm, NJ_C_NODE, "_nj_parent",
-                                                 "L" NJ_C_NODE ";", 0));
-        depth++;
-    }
-    memcpy(dst, acc, sizeof(float) * NJ_MF);
     return NJ_OK;
 }
 
@@ -3234,14 +3629,14 @@ NJFN(m3g_node_scope_set)
 {
     nj_iput(vm, NJ_THIS(args),
             nj_field_lookup(vm, NJ_C_NODE, "_nj_scope", "I", 0),
-            NJ_ARG_INT(args, 0));
+            ~NJ_ARG_INT(args, 0));
     return NJ_OK;
 }
 
 NJFN(m3g_node_scope_get)
 {
-    ret->i = nj_iget(vm, NJ_THIS(args),
-                     nj_field_lookup(vm, NJ_C_NODE, "_nj_scope", "I", 0));
+    ret->i = ~nj_iget(vm, NJ_THIS(args),
+                      nj_field_lookup(vm, NJ_C_NODE, "_nj_scope", "I", 0));
     return NJ_OK;
 }
 
@@ -3249,14 +3644,14 @@ NJFN(m3g_node_pick_set)
 {
     nj_iput(vm, NJ_THIS(args),
             nj_field_lookup(vm, NJ_C_NODE, "_nj_pick", "Z", 0),
-            NJ_ARG_INT(args, 0) ? 1 : 0);
+            NJ_ARG_INT(args, 0) ? 1 : 2);
     return NJ_OK;
 }
 
 NJFN(m3g_node_pick_get)
 {
     ret->i = nj_iget(vm, NJ_THIS(args),
-                     nj_field_lookup(vm, NJ_C_NODE, "_nj_pick", "Z", 0));
+                     nj_field_lookup(vm, NJ_C_NODE, "_nj_pick", "Z", 0)) != 2;
     return NJ_OK;
 }
 
@@ -3264,19 +3659,22 @@ NJFN(m3g_node_pick_get)
  * setAlignment(zRef, zTarget, yRef, yTarget): "point my Z axis at zRef and my
  * Y axis at yRef".  The references and the axes they stand for are kept.
  */
+static void m3g_store_alignment(nj_vm *vm, nj_ref self, nj_ref zref, nj_s4 zaxis,
+                                nj_ref yref, nj_s4 yaxis)
+{
+    nj_iput(vm, self, nj_field_lookup(vm, NJ_C_NODE, "_nj_alignZA", "I", 0), zaxis);
+    nj_iput(vm, self, nj_field_lookup(vm, NJ_C_NODE, "_nj_alignYA", "I", 0), yaxis);
+    nj_rput(vm, self,
+            nj_field_lookup(vm, NJ_C_NODE, "_nj_alignZ", "L" NJ_C_NODE ";", 0), zref);
+    nj_rput(vm, self,
+            nj_field_lookup(vm, NJ_C_NODE, "_nj_alignY", "L" NJ_C_NODE ";", 0), yref);
+}
+
 NJFN(m3g_node_align_set)
 {
-    nj_ref self = NJ_THIS(args);
-    nj_iput(vm, self, nj_field_lookup(vm, NJ_C_NODE, "_nj_alignZA", "I", 0),
-            NJ_ARG_INT(args, 1));
-    nj_iput(vm, self, nj_field_lookup(vm, NJ_C_NODE, "_nj_alignYA", "I", 0),
-            NJ_ARG_INT(args, 3));
-    nj_rput(vm, self,
-            nj_field_lookup(vm, NJ_C_NODE, "_nj_alignZ", "L" NJ_C_NODE ";", 0),
-            NJ_ARG_REF(args, 0));
-    nj_rput(vm, self,
-            nj_field_lookup(vm, NJ_C_NODE, "_nj_alignY", "L" NJ_C_NODE ";", 0),
-            NJ_ARG_REF(args, 2));
+    m3g_store_alignment(vm, NJ_THIS(args), NJ_ARG_REF(args, 0),
+                        NJ_ARG_INT(args, 1), NJ_ARG_REF(args, 2),
+                        NJ_ARG_INT(args, 3));
     return NJ_OK;
 }
 
@@ -3466,8 +3864,11 @@ NJFN(m3g_addChild)
             p = nj_rget(vm, p, pf);
         }
     }
+    if (nj_rget(vm, child, pf) == self) {
+        return NJ_OK;
+    }
     if (nj_rget(vm, child, pf)) {
-        NJ_THROW(vm, "java/lang/IllegalStateException",
+        NJ_THROW(vm, "java/lang/IllegalArgumentException",
                  "the node already has a parent");
     }
     /*
@@ -3519,6 +3920,9 @@ NJFN(m3g_removeChild)
     if (nj_call(vm, kids, NJ_C_VECTOR, "removeElement",
                 "(Ljava/lang/Object;)Z", a, &n) != NJ_OK) {
         return NJ_ERR;
+    }
+    if (!n.i) {
+        return NJ_OK;
     }
     nj_rput(vm, child, nj_field_lookup(vm, NJ_C_NODE, "_nj_parent",
                                        "L" NJ_C_NODE ";", 0), 0);
@@ -3869,15 +4273,26 @@ static int cam_proj_fill(nj_vm *vm, nj_ref self, float *out)
     return 1;
 }
 
+static nj_s4 cam_proj_type(nj_vm *vm, nj_ref self)
+{
+    if (nj_rget(vm, self, nj_field_lookup(vm, NJ_C_CAMERA, "_nj_generic", "[F", 0))) {
+        return 48;
+    }
+    if (nj_iget(vm, self, nj_field_lookup(vm, NJ_C_CAMERA, "_nj_is_persp", "Z", 0))) {
+        return 50;
+    }
+    return nj_iget(vm, self, nj_field_lookup(vm, NJ_C_CAMERA, "_nj_is_parallel",
+                                             "Z", 0)) ? 49 : 48;
+}
+
 NJFN(m3g_getProjection)
 {
     float *out = mat_of(vm, NJ_ARG_REF(args, 0), NJ_C_XFORM, "_nj_m");
 
-    if (!out) {
-        ret->i = 0;
-        return NJ_OK;
+    if (out) {
+        (void)cam_proj_fill(vm, NJ_THIS(args), out);
     }
-    ret->i = cam_proj_fill(vm, NJ_THIS(args), out);
+    ret->i = cam_proj_type(vm, NJ_THIS(args));
     return NJ_OK;
 }
 
@@ -3992,6 +4407,7 @@ static inline void m3g_pixel_write(nj_u1 *p, int format, nj_u4 c)
     } else if (format == NJ_PIXFMT_RGB888) {
         p[0] = (nj_u1)(c >> 16); p[1] = (nj_u1)(c >> 8); p[2] = (nj_u1)c;
     } else {
+        c |= 0xFF000000u;
         memcpy(p, &c, sizeof(c));
     }
 }
@@ -4163,15 +4579,17 @@ NJFN(m3g_setCamera)
 
     nj_rput(vm, self, nj_field_lookup(vm, NJ_C_G3D, "_nj_camera", "L" NJ_C_CAMERA ";", 0),
             NJ_ARG_REF(args, 0));
-    if (m) {
+    {
         nj_field *af = nj_field_lookup(vm, NJ_C_G3D, "_nj_cam_m", "[F", 0);
         nj_ref arr = nj_rget(vm, self, af);
         if (!arr) {
             arr = mat_new(vm);
             nj_rput(vm, self, af, arr);
         }
-        if (arr) {
+        if (arr && m) {
             memcpy(arr->u.bytes, m, sizeof(float) * NJ_MF);
+        } else if (arr) {
+            mat_identity((float *)arr->u.bytes);
         }
     }
     return NJ_OK;
@@ -4195,7 +4613,11 @@ static void m3g_background_image(nj_vm *vm, nj_ref self, nj_ref bg, nj_ref targe
     pixels = nj_rget(vm, image, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_pixels", "[B"));
     iw = nj_iget(vm, image, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_w", "I"));
     ih = nj_iget(vm, image, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_h", "I"));
-    fmt = m3g_image_format(vm, image);
+    fmt = m3g_image_layout(vm, image);
+    if (fmt >= 96 && fmt <= 98) {
+        pixels = m3g_image_rgba(vm, image);
+        fmt = 100;
+    }
     bpp = fmt == 100 ? 4 : fmt == 99 ? 3 : 0;
     if (!pixels || !bpp || iw <= 0 || ih <= 0 ||
         (nj_size)iw * ih * bpp > nj_array_length(pixels)) { return; }
@@ -4561,7 +4983,7 @@ static void collect_walk(nj_vm *vm, nj_ref o, nj_ref *out, float *mats,
             return;
         }
     }
-    cn = nj_ref_class_name(o);
+    cn = m3g_kind(o);
     /*
      * Every object this walk visits is a Transformable (a Mesh is a Node, a
      * Group and a World are Groups), so its own matrix may be read - and it
@@ -4656,7 +5078,7 @@ static int cam_walk(nj_vm *vm, nj_ref o, nj_ref cam, float *out, int depth)
         out[0] = out[5] = out[10] = out[15] = 1.0f;
         return 1;
     }
-    cn = nj_ref_class_name(o);
+    cn = m3g_kind(o);
     if (cn == NULL || (strcmp(cn, NJ_C_GROUP) != 0 &&
                        strcmp(cn, NJ_C_WORLD) != 0)) {
         return 0;                /* a Camera, a Light, a Sprite: no children */
@@ -4961,8 +5383,8 @@ static nj_status m3g_render_scene(nj_vm *vm, nj_thread *th NJ_MAYBE_UNUSED,
     /* Only render(World) clears implicitly, including a null/default
      * Background. render(Node, Transform) treats a World as an ordinary Group
      * and must preserve the color and depth from earlier immediate draws. */
-    if (!node_render && nj_ref_class_name(root) &&
-        strcmp(nj_ref_class_name(root), NJ_C_WORLD) == 0) {
+    if (!node_render && m3g_kind(root) &&
+        strcmp(m3g_kind(root), NJ_C_WORLD) == 0) {
         nj_ref bg = nj_rget(vm, root, m3g_fof(vm, NJ_C_WORLD, "_nj_bg",
                                               "L" NJ_C_BG ";"));
         nj_value ca[1];
@@ -4988,8 +5410,8 @@ static nj_status m3g_render_scene(nj_vm *vm, nj_thread *th NJ_MAYBE_UNUSED,
      * World render - the walk is cheap next to the raster - and keep the
      * Graphics3D's own addLight list out of it.
      */
-    if (nj_ref_class_name(root) &&
-        strcmp(nj_ref_class_name(root), NJ_C_WORLD) == 0) {
+    if (m3g_kind(root) &&
+        strcmp(m3g_kind(root), NJ_C_WORLD) == 0) {
         float ident[16];
         nj_u4 ln = 0u;
 
@@ -5978,6 +6400,35 @@ static int m3g_ref_mode_of(nj_vm *vm, const nj_m3g_object *objs, nj_u4 nobj,
     return -1;
 }
 
+static void m3g_link_morphs(nj_vm *vm, nj_ref arr, nj_u4 nobj, nj_ref mesh,
+                            const nj_m3g_fields *f, int mode)
+{
+    nj_u4 n = f->data ? f->data_len / 8u : 0u, k;
+    nj_ref targets = n ? nj_object_array_new(vm, NJ_C_VBUF, n) : 0, weights;
+
+    if (!targets) {
+        return;
+    }
+    nj_rput(vm, mesh, m3g_fof(vm, NJ_C_MORPH, "_nj_morphs", "[L" NJ_C_VBUF ";"),
+            targets);
+    weights = nj_array_new(vm, "F", n);
+    if (!weights) {
+        return;
+    }
+    nj_rput(vm, mesh, m3g_fof(vm, NJ_C_MORPH, "_nj_weights", "[F"), weights);
+    nj_iput(vm, mesh, m3g_fof(vm, NJ_C_MORPH, "_nj_nmorph", "I"), (nj_s4)n);
+    for (k = 0u; k < n; k++) {
+        nj_ref t = m3g_resolve_ref(vm, arr, nobj, mesh, le32(f->data + 8u * k),
+                                   mode);
+
+        if (t && m3g_is_a(vm, t, NJ_C_VBUF)) {
+            nj_array_set_ref(targets, k, t);
+        }
+        ((float *)nj_array_data(weights))[k] =
+            bits2f((nj_s4)le32(f->data + 8u * k + 4u));
+    }
+}
+
 /*
  * Remember that some object's reference names the object a reference value
  * stands for, under the reading this file uses.
@@ -6161,6 +6612,7 @@ nj_status nj_m3g_link_meshes(nj_vm *vm, const nj_m3g_object *objs,
         nj_u4 k, nsub;
 
         if ((objs[i].type != NJ_M3G_T_MESH &&
+             objs[i].type != NJ_M3G_T_MORPHING_MESH &&
              objs[i].type != NJ_M3G_T_SKINNED_MESH) ||
             objs[i].fields.decoded == 0u) {
             continue;
@@ -6173,6 +6625,9 @@ nj_status nj_m3g_link_meshes(nj_vm *vm, const nj_m3g_object *objs,
         nj_rput(vm, mesh, m3g_fof(vm, NJ_C_MESH, "_nj_vb",
                                   "L" NJ_C_VBUF ";"),
                 m3g_resolve_ref(vm, arr, nobj, mesh, objs[i].fields.a, mode));
+        if (objs[i].type == NJ_M3G_T_MORPHING_MESH) {
+            m3g_link_morphs(vm, arr, nobj, mesh, &objs[i].fields, mode);
+        }
         ibs = nj_object_array_new(vm, NJ_C_IBUF, nsub);
         if (!ibs) {
             return nj_throw_oom(vm);
@@ -6187,9 +6642,11 @@ nj_status nj_m3g_link_meshes(nj_vm *vm, const nj_m3g_object *objs,
         nj_call(vm, subs, NJ_C_VECTOR, "<init>", "()V", NULL, NULL);
         for (k = 0u; k < nsub; k++) {
             nj_ref ib = m3g_resolve_ref(vm, arr, nobj, mesh,
-                                        objs[i].fields.refs[2u * k], mode);
+                                        nj_m3g_ref_at(&objs[i].fields, 2u * k),
+                                        mode);
             nj_ref app = m3g_resolve_ref(vm, arr, nobj, mesh,
-                                         objs[i].fields.refs[2u * k + 1u], mode);
+                                         nj_m3g_ref_at(&objs[i].fields, 2u * k + 1u),
+                                         mode);
             nj_value av[1];
 
             if (k == 0u) {
@@ -6295,7 +6752,17 @@ nj_status nj_m3g_link_misc(nj_vm *vm, const nj_m3g_object *objs, nj_u4 nobj,
         const nj_m3g_fields *f = &objs[i].fields;
         nj_ref o = nj_array_get_ref(arr, i + 1u);
 
-        if (f->decoded == 0u || !o) {
+        if (!o) {
+            continue;
+        }
+        if (f->node_align[0] || f->node_align[1]) {
+            m3g_store_alignment(vm, o,
+                m3g_resolve_ref(vm, arr, nobj, o, f->node_align_ref[0], mode),
+                f->node_align[0],
+                m3g_resolve_ref(vm, arr, nobj, o, f->node_align_ref[1], mode),
+                f->node_align[1]);
+        }
+        if (f->decoded == 0u) {
             continue;
         }
         switch (objs[i].type) {
@@ -6309,7 +6776,7 @@ nj_status nj_m3g_link_misc(nj_vm *vm, const nj_m3g_object *objs, nj_u4 nobj,
             nj_u4 k;
 
             nj_iput(vm, o, m3g_fof(vm, NJ_C_APPEAR, "_nj_layer", "I"),
-                    (nj_s4)f->a);
+                    (nj_s4)(nj_s1)f->a);
             for (k = 0u; k < f->nrefs && k < 6u; k++) {
                 nj_ref r = m3g_resolve_ref(vm, arr, nobj, o, f->refs[k],
                                            mode);
@@ -6342,6 +6809,13 @@ nj_status nj_m3g_link_misc(nj_vm *vm, const nj_m3g_object *objs, nj_u4 nobj,
             nj_ref px;
             nj_u4 k;
 
+            if (n != 0u && f->data == NULL) {
+                nj_iput(vm, o, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_fmt", "I"),
+                        (nj_s4)(f->a | M3G_IMAGE_MUTABLE));
+                nj_iput(vm, o, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_w", "I"), (nj_s4)w);
+                nj_iput(vm, o, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_h", "I"), (nj_s4)h);
+                break;
+            }
             if (n == 0u || f->data == NULL || f->data_len < pal) {
                 break;
             }
@@ -6359,7 +6833,8 @@ nj_status nj_m3g_link_misc(nj_vm *vm, const nj_m3g_object *objs, nj_u4 nobj,
                     m3g_image_texel(f->a, f->data + (nj_size)k * bpp, dst + k * 4u);
                 }
             }
-            nj_iput(vm, o, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_fmt", "I"), 100);
+            nj_iput(vm, o, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_fmt", "I"),
+                    (nj_s4)(f->a | M3G_IMAGE_WIDE));
             nj_iput(vm, o, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_w", "I"), (nj_s4)w);
             nj_iput(vm, o, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_h", "I"), (nj_s4)h);
             nj_rput(vm, o, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_pixels", "[B"), px);
@@ -6459,6 +6934,8 @@ nj_status nj_m3g_link_misc(nj_vm *vm, const nj_m3g_object *objs, nj_u4 nobj,
         case NJ_M3G_T_CAMERA:
             nj_iput(vm, o, m3g_fof(vm, NJ_C_CAMERA, "_nj_is_persp", "Z"),
                     (f->a == 1u) ? 1 : 0);
+            nj_iput(vm, o, m3g_fof(vm, NJ_C_CAMERA, "_nj_is_parallel", "Z"),
+                    (f->a == 2u) ? 1 : 0);
             if (f->a == 0u) {
                 /* A generic projection: the file's own 4x4 matrix, sixteen
                    floats, handed over as it stands. */
@@ -6476,7 +6953,8 @@ nj_status nj_m3g_link_misc(nj_vm *vm, const nj_m3g_object *objs, nj_u4 nobj,
                     (void)src;
                 }
             } else {
-                nj_iput(vm, o, m3g_fof(vm, NJ_C_CAMERA, "_nj_fovy", "I"),
+                nj_iput(vm, o, m3g_fof(vm, NJ_C_CAMERA,
+                                       f->a == 2u ? "_nj_height" : "_nj_fovy", "I"),
                         (nj_s4)f2bits(f->f[0]));
                 nj_iput(vm, o, m3g_fof(vm, NJ_C_CAMERA, "_nj_aspect", "I"),
                         (nj_s4)f2bits(f->f[1]));
@@ -6540,6 +7018,8 @@ nj_status nj_m3g_link_misc(nj_vm *vm, const nj_m3g_object *objs, nj_u4 nobj,
                     (nj_s4)((f->b >> 16) & 1u));
             nj_iput(vm, o, m3g_fof(vm, NJ_C_BG, "_nj_immode", "I"),
                     (nj_s4)(f->b & 0xFFu));
+            nj_iput(vm, o, m3g_fof(vm, NJ_C_BG, "_nj_immodeY", "I"),
+                    (nj_s4)((f->b >> 8) & 0xFFu));
             if (img) {
                 nj_s4 iw = (nj_s4)nj_iget(vm, img, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_w", "I"));
                 nj_s4 ih = (nj_s4)nj_iget(vm, img, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_h", "I"));
@@ -6551,6 +7031,16 @@ nj_status nj_m3g_link_misc(nj_vm *vm, const nj_m3g_object *objs, nj_u4 nobj,
                 nj_iput(vm, o, m3g_fof(vm, NJ_C_BG, "_nj_cropY", "I"), 0);
                 nj_iput(vm, o, m3g_fof(vm, NJ_C_BG, "_nj_cropW", "I"), iw);
                 nj_iput(vm, o, m3g_fof(vm, NJ_C_BG, "_nj_cropH", "I"), ih);
+                if ((nj_s4)f->refs[10] > 0 && (nj_s4)f->refs[11] > 0) {
+                    static const char *crop[4] = { "_nj_cropX", "_nj_cropY",
+                                                   "_nj_cropW", "_nj_cropH" };
+                    nj_u4 c;
+
+                    for (c = 0u; c < 4u; c++) {
+                        nj_iput(vm, o, m3g_fof(vm, NJ_C_BG, crop[c], "I"),
+                                (nj_s4)f->refs[8u + c]);
+                    }
+                }
             }
             break;
         }
@@ -6609,6 +7099,16 @@ nj_status nj_m3g_link_misc(nj_vm *vm, const nj_m3g_object *objs, nj_u4 nobj,
                 nj_rput(vm, o, m3g_fof(vm, NJ_C_SPRITE3D, "_nj_app",
                                        "L" NJ_C_APPEAR ";"), app);
             }
+            nj_iput(vm, o, m3g_fof(vm, NJ_C_SPRITE3D, "_nj_scaled", "Z"),
+                    f->a ? 1 : 0);
+            nj_iput(vm, o, m3g_fof(vm, NJ_C_SPRITE3D, "_nj_cropX", "I"),
+                    (nj_s4)f->refs[8]);
+            nj_iput(vm, o, m3g_fof(vm, NJ_C_SPRITE3D, "_nj_cropY", "I"),
+                    (nj_s4)f->refs[9]);
+            nj_iput(vm, o, m3g_fof(vm, NJ_C_SPRITE3D, "_nj_cropW", "I"),
+                    (nj_s4)f->refs[10]);
+            nj_iput(vm, o, m3g_fof(vm, NJ_C_SPRITE3D, "_nj_cropH", "I"),
+                    (nj_s4)f->refs[11]);
             break;
         }
         case NJ_M3G_T_KEYFRAME_SEQUENCE: {
@@ -6662,14 +7162,14 @@ nj_status nj_m3g_link_misc(nj_vm *vm, const nj_m3g_object *objs, nj_u4 nobj,
                     }
                 }
             } else {
-                float bias[4], scale[4];
+                float bias[64], scale[64];
                 float div = (enc == 1u) ? 255.0f : 65535.0f;
 
-                for (j = 0u; j < ncomp && j < 4u; j++) {
+                for (j = 0u; j < ncomp; j++) {
                     bias[j] = bits2f((nj_s4)le32(p));
                     p += 4u;
                 }
-                for (j = 0u; j < ncomp && j < 4u; j++) {
+                for (j = 0u; j < ncomp; j++) {
                     scale[j] = bits2f((nj_s4)le32(p));
                     p += 4u;
                 }
@@ -6680,14 +7180,13 @@ nj_status nj_m3g_link_misc(nj_vm *vm, const nj_m3g_object *objs, nj_u4 nobj,
                         float v;
 
                         if (enc == 1u) {
-                            v = (float)(nj_s1)p[0];
+                            v = (float)p[0];
                             p += 1u;
                         } else {
-                            v = (float)(nj_s2)((nj_u4)p[0] | ((nj_u4)p[1] << 8));
+                            v = (float)((nj_u4)p[0] | ((nj_u4)p[1] << 8));
                             p += 2u;
                         }
-                        kp[k * ncomp + j] = (j < 4u)
-                            ? bias[j] + scale[j] * v / div : 0.0f;
+                        kp[k * ncomp + j] = bias[j] + scale[j] * v / div;
                     }
                 }
             }
@@ -6757,6 +7256,10 @@ nj_status nj_m3g_link_misc(nj_vm *vm, const nj_m3g_object *objs, nj_u4 nobj,
                 if (vec) {
                     nj_value ta[5], tn;
 
+                    if (!m3g_is_a(vm, o, NJ_C_NODE)) {
+                        vm->m3g_deep_tracks = 1u;
+                    }
+
                     ta[0].r = tr;
                     (void)nj_call(vm, vec, NJ_C_VECTOR, "addElement",
                                   "(Ljava/lang/Object;)V", ta, &tn);
@@ -6809,6 +7312,19 @@ static nj_status m3g_link_geometry(nj_vm *vm, const nj_m3g_object *objs,
                     nj_rput(vm, o, m3g_fof(vm, NJ_C_VBUF, "_nj_tex0",
                                            "L" NJ_C_VARR ";"), t);
                 }
+            }
+            if (ob->fields.nrefs > 4u) {
+                nj_ref t = m3g_resolve_ref(vm, arr, nobj, o, ob->fields.refs[4], mode);
+                nj_ref b = nj_array_new(vm, "F", 3u);
+
+                if (b) {
+                    memcpy(nj_array_data(b), ob->fields.f, 3u * sizeof(float));
+                    nj_rput(vm, o, m3g_fof(vm, NJ_C_VBUF, "_nj_texBias1", "[F"), b);
+                }
+                nj_iput(vm, o, m3g_fof(vm, NJ_C_VBUF, "_nj_texScale1", "F"),
+                        f2bits(ob->fields.f[3]));
+                nj_rput(vm, o, m3g_fof(vm, NJ_C_VBUF, "_nj_tex1",
+                                       "L" NJ_C_VARR ";"), t);
             }
             nj_iput(vm, o, m3g_fof(vm, NJ_C_VBUF, "_nj_defColor", "I"),
                     (nj_s4)ob->fields.d);
@@ -6902,6 +7418,98 @@ static nj_status m3g_link_geometry(nj_vm *vm, const nj_m3g_object *objs,
  *
  * The buffer stays owned by the caller; nothing here frees it.
  */
+static nj_s4 m3g_picture_format(const nj_u1 *b, nj_u4 n)
+{
+    static const nj_u1 png[8] = { 0x89u, 0x50u, 0x4Eu, 0x47u,
+                                  0x0Du, 0x0Au, 0x1Au, 0x0Au };
+    nj_u4 at;
+
+    if (n > 33u && memcmp(b, png, sizeof(png)) == 0) {
+        if (b[25] == 4u) {
+            return 98;
+        }
+        if (b[25] == 6u) {
+            return 100;
+        }
+        for (at = 8u; n - at >= 12u; ) {
+            nj_u4 size = ((nj_u4)b[at] << 24) | ((nj_u4)b[at + 1u] << 16) |
+                         ((nj_u4)b[at + 2u] << 8) | (nj_u4)b[at + 3u];
+
+            if (memcmp(b + at + 4u, "tRNS", 4u) == 0) {
+                return b[25] == 0u ? 98 : 100;
+            }
+            if (memcmp(b + at + 4u, "IDAT", 4u) == 0 || size > n - at - 12u) {
+                break;
+            }
+            at += size + 12u;
+        }
+        return b[25] == 0u ? 97 : 99;
+    }
+    if (n > 3u && b[0] == 0xFFu && b[1] == 0xD8u) {
+        for (at = 2u; n - at > 9u && b[at] == 0xFFu; ) {
+            nj_u1 mark = b[at + 1u];
+            nj_u4 size;
+
+            if (mark == 0xFFu) {
+                at++;
+                continue;
+            }
+            if (mark >= 0xC0u && mark <= 0xCFu && mark != 0xC4u &&
+                mark != 0xC8u && mark != 0xCCu) {
+                return b[at + 9u] == 1u ? 97 : 99;
+            }
+            size = ((nj_u4)b[at + 2u] << 8) | (nj_u4)b[at + 3u];
+            if (size > n - at - 2u) {
+                break;
+            }
+            at += size + 2u;
+        }
+        return 99;
+    }
+    return 0;
+}
+
+static nj_status m3g_picture_objects(nj_vm *vm, nj_s4 fmt, nj_ref data,
+                                     nj_s4 off, nj_s4 len, nj_value *ret)
+{
+    nj_u4 mark = nj_root_mark(vm);
+    nj_value a[3], got;
+    nj_ref image, image2d, out;
+    nj_status st;
+
+    a[0].r = data;
+    a[1].i = off;
+    a[2].i = len;
+    image = nj_call_ref(vm, NULL, "javax/microedition/lcdui/Image", "createImage",
+                        "([BII)Ljavax/microedition/lcdui/Image;", a);
+    if (!image) {
+        nj_root_release(vm, mark);
+        return vm->exception ? NJ_ERR :
+            nj_throw(vm, "java/io/IOException", "unreadable image");
+    }
+    nj_root(vm, image);
+    image2d = nj_root(vm, nj_object_new(vm, NJ_C_IMAGE2D));
+    if (!image2d) {
+        nj_root_release(vm, mark);
+        return nj_throw_oom(vm);
+    }
+    a[0].i = fmt;
+    a[1].r = image;
+    st = nj_call_special(vm, image2d, NJ_C_IMAGE2D, "<init>",
+                         "(ILjava/lang/Object;)V", a, &got);
+    if (st == NJ_OK) {
+        out = nj_object_array_new(vm, NJ_C_O3D, 1u);
+        if (out) {
+            nj_array_set_ref(out, 0u, image2d);
+            ret->r = out;
+        } else {
+            st = nj_throw_oom(vm);
+        }
+    }
+    nj_root_release(vm, mark);
+    return st;
+}
+
 /*
  * Build the object table for a container and hand back the Object3D array.
  * `data` is BORROWED: one caller owns a host buffer it frees itself, the other
@@ -6919,6 +7527,7 @@ static nj_status m3g_external_image(nj_vm *vm, const char *base,
     nj_value a[2], got;
     nj_ref image, image2d, str;
     nj_status st;
+    nj_s4 fmt = 0;
     size_t prefix = (name[0] != '/' && slash) ? (size_t)(slash - base + 1) : 0u;
 
     if (prefix + strlen(name) >= sizeof(path)) {
@@ -6934,6 +7543,8 @@ static nj_status m3g_external_image(nj_vm *vm, const char *base,
         nj_app *app = (nj_app *)vm->loader_ud;
         nj_u4 size = 0u;
         void *bytes = app ? nj_app_resource(vm, app, path, &size) : NULL;
+
+        fmt = bytes ? m3g_picture_format((const nj_u1 *)bytes, size) : 0;
         int container = bytes && size >= 12u &&
             memcmp(bytes, "\xabJSR184\xbb\r\n\x1a\n", 12u) == 0;
         if (bytes) { nj_host_free(vm, bytes); }
@@ -6959,7 +7570,7 @@ static nj_status m3g_external_image(nj_vm *vm, const char *base,
     nj_root(vm, image);
     image2d = nj_root(vm, nj_object_new(vm, NJ_C_IMAGE2D));
     if (!image2d) { nj_root_release(vm, mark); return nj_throw_oom(vm); }
-    a[0].i = 100; a[1].r = image;
+    a[0].i = fmt ? fmt : 100; a[1].r = image;
     st = nj_call_special(vm, image2d, NJ_C_IMAGE2D, "<init>",
                          "(ILjava/lang/Object;)V", a, &got);
     *result = image2d;
@@ -7102,6 +7713,9 @@ static nj_status m3g_build_objects(nj_vm *vm, const nj_u1 *data, nj_u4 len,
                  */
                 xable_set_file_xform(vm, o, objs[i].fields.data);
             }
+            if (objs[i].fields.node_flags && m3g_obj_is_transformable(vm, o)) {
+                m3g_set_node_state(vm, o, &objs[i].fields);
+            }
             if (objs[i].type == NJ_M3G_T_WORLD) {
                 nj_rput(vm, o, nj_field_lookup(vm, NJ_C_WORLD, "_nj_all",
                                                "[L" NJ_C_O3D ";", 0), arr);
@@ -7217,8 +7831,15 @@ static nj_status m3g_build_objects(nj_vm *vm, const nj_u1 *data, nj_u4 len,
                 m3g_mark_ref(is_ref, objs, nobj, mode, f->animation_refs[k], i + 1u);
             }
             if (objs[i].type == NJ_M3G_T_MESH ||
+                objs[i].type == NJ_M3G_T_MORPHING_MESH ||
                 objs[i].type == NJ_M3G_T_SKINNED_MESH) {
                 m3g_mark_ref(is_ref, objs, nobj, mode, f->a, i + 1u);
+            }
+            if (objs[i].type == NJ_M3G_T_MORPHING_MESH && f->data) {
+                for (k = 0u; k < f->data_len / 8u; k++) {
+                    m3g_mark_ref(is_ref, objs, nobj, mode,
+                                 le32(f->data + 8u * k), i + 1u);
+                }
             }
             if (objs[i].type == NJ_M3G_T_SKINNED_MESH) {
                 /* Skinning adds a skeleton and bone-node links to Mesh's
@@ -7341,7 +7962,24 @@ NJFN(m3g_load)
      * same defect this comment is about.
      */
     {
-        nj_status st = m3g_build_objects(vm, (const nj_u1 *)data, len, cname, ret);
+        nj_s4 fmt = m3g_picture_format((const nj_u1 *)data, len);
+        nj_status st;
+
+        if (fmt) {
+            nj_u4 mark = nj_root_mark(vm);
+            nj_ref bytes = nj_byte_array_new(vm, len);
+
+            if (bytes) {
+                bytes = nj_root(vm, bytes);
+                memcpy(nj_array_data(bytes), data, len);
+                st = m3g_picture_objects(vm, fmt, bytes, 0, (nj_s4)len, ret);
+            } else {
+                st = nj_throw_oom(vm);
+            }
+            nj_root_release(vm, mark);
+        } else {
+            st = m3g_build_objects(vm, (const nj_u1 *)data, len, cname, ret);
+        }
 
         nj_host_free(vm, data);
         return st;
@@ -7486,6 +8124,10 @@ NJFN(m3g_img2d_init_obj)
             if (src && nj_array_length(src) >= n) {
                 const nj_s4 *sp = (const nj_s4 *)nj_array_data(src);
                 nj_ref dst = nj_array_new(vm, "B", n * 4u);
+                nj_field *mf = nj_field_lookup(vm, "javax/microedition/lcdui/Image",
+                                               NJ_F_IMG_MUTABLE, "Z", 0);
+                nj_s4 want = NJ_ARG_INT(args, 0);
+                int bare = mf && nj_iget(vm, o, mf);
 
                 if (dst) {
                     nj_u4 mark = nj_root_mark(vm);
@@ -7502,9 +8144,25 @@ NJFN(m3g_img2d_init_obj)
                         dp[i * 4u + 2u] = (nj_u1)(c & 0xFFu);
                         dp[i * 4u + 3u] = (nj_u1)((c >> 24) & 0xFFu);
                     }
+                    for (i = 0u; want != 100 && i < n; i++) {
+                        nj_u1 *p = dp + i * 4u;
+                        nj_u1 grey = (nj_u1)((77u * p[0] + 151u * p[1] +
+                                              28u * p[2] + 128u) >> 8);
+
+                        if (want == 96) {
+                            p[3] = bare ? grey : p[3];
+                            p[0] = p[1] = p[2] = 0xFFu;
+                        } else if (want != 99) {
+                            p[0] = p[1] = p[2] = grey;
+                        }
+                        if (want == 97 || want == 99) {
+                            p[3] = 0xFFu;
+                        }
+                    }
                     f = nj_field_lookup(vm, NJ_C_IMAGE2D, "_nj_fmt", "I", 0);
                     if (f) {
-                        nj_field_write_int(vm, self, f, 100);
+                        nj_field_write_int(vm, self, f, want == 100 ? 100 :
+                                           (nj_s4)((nj_u4)want | M3G_IMAGE_WIDE));
                     }
                     f = nj_field_lookup(vm, NJ_C_IMAGE2D, "_nj_pixels", "[B", 0);
                     if (f) {
@@ -7637,6 +8295,10 @@ NJFN(m3g_load_bytes)
     }
     b = (const unsigned char *)data->u.bytes + off;
     n = data->length - (nj_u4)off;
+    if (m3g_picture_format(b, n)) {
+        return m3g_picture_objects(vm, m3g_picture_format(b, n), data, off,
+                                   (nj_s4)n, ret);
+    }
     if (!m3g_has_file_id(b, n)) {
         return nj_throw(vm, "java/io/IOException",
                         "the data is not a .m3g container "
@@ -8153,6 +8815,17 @@ static const nj_builtin_field tsa_fields[] = {
     { "_nj_first",   "I",  0 }
 };
 
+static nj_ref m3g_array_copy(nj_vm *vm, const char *elem, nj_ref src,
+                             nj_u4 count, nj_u4 size)
+{
+    nj_ref copy = nj_array_new(vm, elem, count);
+
+    if (copy && count) {
+        memcpy(nj_array_data(copy), nj_array_data(src), (nj_size)count * size);
+    }
+    return copy;
+}
+
 /*
  * Validate a strip table before it can reach the rasteriser.  jr_primitives()
  * trusts idx[first + i] and walks exactly the length the table names, so a
@@ -8210,6 +8883,7 @@ NJFN(m3g_tsa_init_lengths)
     nj_ref self = NJ_THIS(args);
     nj_ref idx = NJ_ARG_REF(args, 0);
     nj_ref lens = NJ_ARG_REF(args, 1);
+    nj_u4 mark;
     nj_status st;
 
     if (!idx) {
@@ -8219,6 +8893,16 @@ NJFN(m3g_tsa_init_lengths)
     st = m3g_tsa_check_lengths(vm, lens, (nj_s4)nj_array_length(idx), 1);
     if (st != NJ_OK) {
         return st;
+    }
+    mark = nj_root_mark(vm);
+    nj_root(vm, self);
+    nj_root(vm, idx);
+    nj_root(vm, lens);
+    idx = nj_root(vm, m3g_array_copy(vm, "I", idx, idx->length, 4u));
+    lens = idx ? nj_root(vm, m3g_array_copy(vm, "I", lens, lens->length, 4u)) : 0;
+    if (!lens) {
+        nj_root_release(vm, mark);
+        return nj_throw_oom(vm);
     }
 
     /*
@@ -8236,6 +8920,7 @@ NJFN(m3g_tsa_init_lengths)
     nj_iput(vm, self, nj_field_lookup(vm, NJ_C_TSA, "_nj_strips", "I", 0),
             (nj_s4)(lens ? lens->length : 0));
     nj_iput(vm, self, nj_field_lookup(vm, NJ_C_TSA, "_nj_first", "I", 0), 0);
+    nj_root_release(vm, mark);
     return NJ_OK;
 }
 
@@ -8244,6 +8929,7 @@ NJFN(m3g_tsa_init_first)
     nj_ref self = NJ_THIS(args);
     nj_s4 first = NJ_ARG_INT(args, 0);
     nj_ref lens = NJ_ARG_REF(args, 1);
+    nj_u4 mark;
     nj_status st;
 
     if (first < 0) {
@@ -8254,12 +8940,21 @@ NJFN(m3g_tsa_init_first)
     if (st != NJ_OK) {
         return st;
     }
+    mark = nj_root_mark(vm);
+    nj_root(vm, self);
+    nj_root(vm, lens);
+    lens = nj_root(vm, m3g_array_copy(vm, "I", lens, lens->length, 4u));
+    if (!lens) {
+        nj_root_release(vm, mark);
+        return nj_throw_oom(vm);
+    }
     nj_rput(vm, self, nj_field_lookup(vm, NJ_C_TSA, "_nj_lengths", "[I", 0),
             lens);
     nj_iput(vm, self, nj_field_lookup(vm, NJ_C_TSA, "_nj_strips", "I", 0),
             (nj_s4)(lens ? lens->length : 0));
     nj_iput(vm, self, nj_field_lookup(vm, NJ_C_TSA, "_nj_first", "I", 0),
             first);
+    nj_root_release(vm, mark);
     return NJ_OK;
 }
 
@@ -8553,15 +9248,34 @@ NJFN(m3g_vbuf_setColors)
 NJFN(m3g_vbuf_setTexCoords_ff)
 {
     nj_ref self = NJ_THIS(args);
+    nj_ref bias = NJ_ARG_REF(args, 3);
+    nj_u4 mark = nj_root_mark(vm);
+    int unit = NJ_ARG_INT(args, 0);
 
+    if (unit != 0 && unit != 1) {
+        return NJ_OK;
+    }
+    nj_root(vm, self);
+    nj_root(vm, NJ_ARG_REF(args, 1));
+    if (bias) {
+        nj_root(vm, bias);
+        bias = nj_root(vm, m3g_array_copy(vm, "F", bias, bias->length, 4u));
+        if (!bias) {
+            nj_root_release(vm, mark);
+            return nj_throw_oom(vm);
+        }
+    }
     nj_iput(vm, self, nj_field_lookup(vm, NJ_C_VBUF, "_nj_texUnit", "I", 0),
-            NJ_ARG_INT(args, 0));
-    nj_rput(vm, self, nj_field_lookup(vm, NJ_C_VBUF, "_nj_tex0",
+            unit);
+    nj_rput(vm, self, nj_field_lookup(vm, NJ_C_VBUF, unit ? "_nj_tex1" : "_nj_tex0",
                                       "L" NJ_C_VARR ";", 0), NJ_ARG_REF(args, 1));
-    nj_iput(vm, self, nj_field_lookup(vm, NJ_C_VBUF, "_nj_texScale", "F", 0),
+    nj_iput(vm, self, nj_field_lookup(vm, NJ_C_VBUF, unit ? "_nj_texScale1"
+                                                         : "_nj_texScale", "F", 0),
             f2bits(NJ_ARG_FLOAT(args, 2)));
-    nj_rput(vm, self, nj_field_lookup(vm, NJ_C_VBUF, "_nj_texBias", "[F", 0),
-            NJ_ARG_REF(args, 3));
+    nj_rput(vm, self, nj_field_lookup(vm, NJ_C_VBUF, unit ? "_nj_texBias1"
+                                                         : "_nj_texBias", "[F", 0),
+            bias);
+    nj_root_release(vm, mark);
     return NJ_OK;
 }
 
@@ -8569,6 +9283,9 @@ NJFN(m3g_vbuf_setTexCoords)
 {
     nj_ref self = NJ_THIS(args);
 
+    if (NJ_ARG_INT(args, 0) != 0) {
+        return NJ_OK;
+    }
     nj_rput(vm, self, nj_field_lookup(vm, NJ_C_VBUF, "_nj_tex0",
                                       "L" NJ_C_VARR ";", 0), NJ_ARG_REF(args, 1));
     nj_iput(vm, self, nj_field_lookup(vm, NJ_C_VBUF, "_nj_texOff", "I", 0),
@@ -8591,6 +9308,9 @@ static const nj_builtin_field vbuf_fields[] = {
     { "_nj_texOff",    "I",              NJ_ACC_PUBLIC },
     { "_nj_texUnit",   "I",              NJ_ACC_PUBLIC },
     { "_nj_normals", "L" NJ_C_VARR ";", NJ_ACC_PUBLIC },
+    { "_nj_tex1",      "L" NJ_C_VARR ";", NJ_ACC_PUBLIC },
+    { "_nj_texBias1",  "[F",             NJ_ACC_PUBLIC },
+    { "_nj_texScale1", "F",              NJ_ACC_PUBLIC },
 };
 static const nj_builtin_method vbuf_methods[] = {
     M("setDefaultColor", "(I)V", NJ_ACC_PUBLIC),
@@ -8904,13 +9624,19 @@ NJFN(m3g_mat_init)
 
 NJFN(m3g_mat_setColor)
 {
-    const char *fld = mat_colour_field(vm, NJ_ARG_INT(args, 0));
+    nj_s4 target = NJ_ARG_INT(args, 0), bit;
 
-    if (!fld) {
-        return NJ_ERR;
+    if (!target || (target & ~15360)) {
+        return mat_colour_field(vm, 0) ? NJ_OK : NJ_ERR;
     }
-    nj_iput(vm, NJ_THIS(args), m3g_fof(vm, NJ_C_MAT, fld, "I"),
-            NJ_ARG_INT(args, 1));
+    for (bit = 1024; bit <= 8192; bit <<= 1) {
+        if (target & bit) {
+            nj_iput(vm, NJ_THIS(args),
+                    m3g_fof(vm, NJ_C_MAT, mat_colour_field(vm, bit), "I"),
+                    bit == 2048 ? NJ_ARG_INT(args, 1)
+                                : NJ_ARG_INT(args, 1) & 0x00FFFFFF);
+        }
+    }
     return NJ_OK;
 }
 
@@ -8960,7 +9686,7 @@ NJFN(m3g_fog_init)
 {
     nj_ref self = NJ_THIS(args);
 
-    nj_iput(vm, self, m3g_fof(vm, NJ_C_FOG, "_nj_mode", "I"), 80);
+    nj_iput(vm, self, m3g_fof(vm, NJ_C_FOG, "_nj_mode", "I"), 81);
     nj_iput(vm, self, m3g_fof(vm, NJ_C_FOG, "_nj_color", "I"), 0);
     nj_iput(vm, self, m3g_fof(vm, NJ_C_FOG, "_nj_density", "F"), f2bits(1.0f));
     nj_iput(vm, self, m3g_fof(vm, NJ_C_FOG, "_nj_near", "F"), f2bits(0.0f));
@@ -9312,6 +10038,7 @@ NJFN(m3g_kfs_getSample)
     float time = NJ_ARG_FLOAT(args, 0);
     nj_ref dst = NJ_ARG_REF(args, 1);
     nj_s4 ncomp, nkeys, interp, dur, repeat, first, last, start, end, dt;
+    int looped;
     nj_ref times_r, keys_r;
     const nj_s4 *times;
     const float *keys;
@@ -9361,12 +10088,16 @@ NJFN(m3g_kfs_getSample)
     }
 
     /* Outside the valid range the sampler holds the edge keyframes. */
-    if (time < (float)times[first]) {
+    looped = repeat == 193 && dur > 0;
+    if (looped && time < (float)times[first]) {
+        time += (float)dur;
+    }
+    if (!looped && time < (float)times[first]) {
         m3g_kfs_copy_key(out, keys, first, ncomp);
         ret->i = m3g_round_positive((float)times[first] - time);
         return NJ_OK;
     }
-    if (time >= (float)times[last]) {
+    if (!looped && time >= (float)times[last]) {
         m3g_kfs_copy_key(out, keys, last, ncomp);
         ret->i = 0x7fffffff;
         return NJ_OK;
@@ -9374,14 +10105,14 @@ NJFN(m3g_kfs_getSample)
 
     /* Find the pair of keyframes that bracket the time. */
     start = first;
-    while (start + 1 < last && (float)times[start + 1] <= time) {
+    while (start < last && (float)times[start + 1] <= time) {
         start++;
     }
-    end = start + 1;
-    dt = times[end] - times[start];
-    if (dt == 0 || time == (float)times[start] || interp == 180) {
+    end = start < last ? start + 1 : first;
+    dt = times[end] - times[start] + (start < last ? 0 : dur);
+    if (dt <= 0 || time == (float)times[start] || interp == 180) {
         m3g_kfs_copy_key(out, keys, start, ncomp);
-        ret->i = (interp == 180) ? m3g_round_positive((float)times[end] - time) : 1;
+        ret->i = (interp == 180) ? m3g_round_positive((float)(times[start] + dt) - time) : 1;
         return NJ_OK;
     }
     {
@@ -9399,11 +10130,13 @@ NJFN(m3g_kfs_getSample)
         } else if (interp == 178) {     /* SPLINE */
             /* The engine computes Catmull-Rom style tangents from the
              * neighbouring keyframes, since the format stores none. */
-            float span = (float)(times[end] - times[start]);
-            nj_s4 prev = (start > first) ? start - 1 : start;
-            nj_s4 next = (end < last) ? end + 1 : end;
-            float t_prev = (float)(times[end] - times[prev]);
-            float t_next = (float)(times[next] - times[start]);
+            float span = (float)dt;
+            nj_s4 prev = (start > first) ? start - 1 : (looped ? last : start);
+            nj_s4 next = (end < last) ? end + 1 : (looped ? first : end);
+            float t_prev = span + (float)(times[start] - times[prev] +
+                                          (prev > start ? dur : 0));
+            float t_next = span + (float)(times[next] - times[end] +
+                                          (next < end ? dur : 0));
             float s2 = s * s, s3 = s2 * s;
             float h00 = 2.0f * s3 - 3.0f * s2 + 1.0f;
             float h10 = s3 - 2.0f * s2 + s;
@@ -9423,8 +10156,8 @@ NJFN(m3g_kfs_getSample)
             /* Squad needs the same neighbour information as SPLINE; the
              * control points are the slerp of the outer keyframes, which
              * reduces to a smooth quaternion blend between the two keys. */
-            nj_s4 prev = (start > first) ? start - 1 : start;
-            nj_s4 next = (end < last) ? end + 1 : end;
+            nj_s4 prev = (start > first) ? start - 1 : (looped ? last : start);
+            nj_s4 next = (end < last) ? end + 1 : (looped ? first : end);
             float q0[4], q1[4], mid[4];
             m3g_slerp_quat(q0, s, keys + start * ncomp, keys + end * ncomp);
             m3g_slerp_quat(q1, s, keys + prev * ncomp, keys + next * ncomp);
@@ -9894,9 +10627,8 @@ static const nj_builtin_method morph_methods[] = {
     M("updateProperty",      "(I[F)V",             NJ_ACC_PUBLIC)
 };
 
-/* Store the morph targets and give every one of them a weight: the first is
-   the whole shape until a title says otherwise, which is the default the JSR
-   describes. */
+/* Store the morph targets and give every one of them a weight: all of them
+   are zero until a title says otherwise, which is the base shape. */
 static void morph_set_targets(nj_vm *vm, nj_ref self, nj_ref vb, nj_ref targets,
                               nj_ref ib, nj_ref app)
 {
@@ -9919,7 +10651,7 @@ static void morph_set_targets(nj_vm *vm, nj_ref self, nj_ref vb, nj_ref targets,
 
             if (w) {
                 for (i = 0u; i < n; i++) {
-                    w[i] = (i == 0u) ? 1.0f : 0.0f;
+                    w[i] = 0.0f;
                 }
             }
         }
@@ -10556,19 +11288,27 @@ NJFN(m3g_cam_init)
 
 NJFN(m3g_cam_getProjection_arr)
 {
-    nj_ref arr = NJ_ARG_REF(args, 0);
-    float m[NJ_MF];
+    nj_ref self = NJ_THIS(args), arr = NJ_ARG_REF(args, 0);
+    nj_s4 type = cam_proj_type(vm, self);
 
-    if (!arr || arr->length < (nj_s4)NJ_MF) {
-        ret->i = 0;
-        return NJ_OK;
+    if (arr && type != 48) {
+        static const char *names[4] = { "_nj_fovy", "_nj_aspect", "_nj_near", "_nj_far" };
+        static const float initial[4] = { 45.0f, 1.0f, 1.0f, 1000.0f };
+        int i;
+
+        if (arr->length < 4u) {
+            return nj_throw(vm, "java/lang/IllegalArgumentException",
+                            "getProjection fills a float[4]");
+        }
+        for (i = 0; i < 4; i++) {
+            const char *name = (i == 0 && type == 49) ? "_nj_height" : names[i];
+            float v = bits2f(nj_iget(vm, self,
+                                     nj_field_lookup(vm, NJ_C_CAMERA, name, "I", 0)));
+
+            ((float *)arr->u.bytes)[i] = (type == 50 && v == 0.0f) ? initial[i] : v;
+        }
     }
-    if (!cam_proj_fill(vm, NJ_THIS(args), m)) {
-        ret->i = 0;
-        return NJ_OK;
-    }
-    memcpy((float *)arr->u.bytes, m, sizeof m);
-    ret->i = 1;
+    ret->i = type;
     return NJ_OK;
 }
 
@@ -10577,7 +11317,7 @@ NJFN(m3g_comp_init)
 {
     nj_ref self = NJ_THIS(args);
 
-    nj_iput(vm, self, m3g_fof(vm, NJ_C_COMP, "_nj_blend", "I"), 64);  /* ALPHA */
+    nj_iput(vm, self, m3g_fof(vm, NJ_C_COMP, "_nj_blend", "I"), 68);  /* REPLACE */
     nj_iput(vm, self, m3g_fof(vm, NJ_C_COMP, "_nj_dtest", "I"), 1);
     nj_iput(vm, self, m3g_fof(vm, NJ_C_COMP, "_nj_dwrite", "I"), 1);
     nj_iput(vm, self, m3g_fof(vm, NJ_C_COMP, "_nj_awrite", "I"), 1);
@@ -10644,15 +11384,179 @@ NJFN(m3g_light_getQuadraticAtten)
 }
 
 /* ---- Node ---------------------------------------------------------- */
-M3G_F_GET(m3g_node_getAlphaFactor, NJ_C_NODE, "_nj_alpha")
+NJFN(m3g_node_getAlphaFactor)
+{
+    ret->f = nj_iget(vm, NJ_THIS(args), m3g_fof(vm, NJ_C_NODE, "_nj_alphaSet", "Z"))
+           ? bits2f(nj_iget(vm, NJ_THIS(args), m3g_fof(vm, NJ_C_NODE, "_nj_alpha", "F")))
+           : 1.0f;
+    return NJ_OK;
+}
+static int m3g_to_root(nj_vm *vm, nj_ref node, float *out, nj_ref *root)
+{
+    nj_field *pf = nj_field_lookup(vm, NJ_C_NODE, "_nj_parent", "L" NJ_C_NODE ";", 0);
+    int depth;
+
+    mat_identity(out);
+    for (depth = 0; node && depth < NJ_M3G_MAX_DEPTH; depth++) {
+        float *m = mat_of(vm, node, NJ_C_XABLE, "_nj_m");
+        float next[NJ_MF];
+
+        if (!m) {
+            return 0;
+        }
+        mat_mul(m, out, next);
+        memcpy(out, next, sizeof(next));
+        *root = node;
+        node = nj_rget(vm, node, pf);
+    }
+    return !node;
+}
+
+static int m3g_align_target(nj_vm *vm, nj_ref self, nj_ref parent, nj_ref ref,
+                            nj_s4 axis, float *v)
+{
+    float up[NJ_MF], down[NJ_MF], m[NJ_MF];
+    float *t = xable_part(vm, self, "_nj_t");
+    nj_ref ra = 0, rb = 0;
+    float len;
+    int k;
+
+    if (!t || !m3g_to_root(vm, ref, up, &ra) ||
+        !m3g_to_root(vm, parent, down, &rb) || ra != rb) {
+        return 0;
+    }
+    mat_invert(down);
+    mat_mul(down, up, m);
+    for (k = 0; k < 3; k++) {
+        v[k] = axis == 145 ? m[k * 4 + 3] - t[k * 4 + 3] : m[k * 4 + (axis - 146)];
+    }
+    len = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (!(len > 1.0e-6f) || !isfinite(len)) {
+        return 0;
+    }
+    for (k = 0; k < 3; k++) {
+        v[k] /= len;
+    }
+    return 1;
+}
+
+static void m3g_turn_axis(const float *v, int axis, float *m)
+{
+    float x, y, z, c, k;
+
+    mat_identity(m);
+    c = v[axis];
+    if (c < -0.99999f) {
+        m[0] = -1.0f;
+        m[axis * 5] = -1.0f;
+        return;
+    }
+    x = axis == 2 ? -v[1] : v[2];
+    y = axis == 2 ? v[0] : 0.0f;
+    z = axis == 2 ? 0.0f : -v[0];
+    k = 1.0f / (1.0f + c);
+    m[0] = c + k * x * x;
+    m[1] = k * x * y - z;
+    m[2] = k * x * z + y;
+    m[4] = k * x * y + z;
+    m[5] = c + k * y * y;
+    m[6] = k * y * z - x;
+    m[8] = k * x * z - y;
+    m[9] = k * y * z + x;
+    m[10] = c + k * z * z;
+}
+
+static void m3g_align_one(nj_vm *vm, nj_ref self, nj_ref ref)
+{
+    nj_ref parent = nj_rget(vm, self, m3g_fof(vm, NJ_C_NODE, "_nj_parent",
+                                              "L" NJ_C_NODE ";"));
+    nj_s4 za = nj_iget(vm, self, m3g_fof(vm, NJ_C_NODE, "_nj_alignZA", "I"));
+    nj_s4 ya = nj_iget(vm, self, m3g_fof(vm, NJ_C_NODE, "_nj_alignYA", "I"));
+    nj_ref zr = nj_rget(vm, self, m3g_fof(vm, NJ_C_NODE, "_nj_alignZ", "L" NJ_C_NODE ";"));
+    nj_ref yr = nj_rget(vm, self, m3g_fof(vm, NJ_C_NODE, "_nj_alignY", "L" NJ_C_NODE ";"));
+    int useZ = za >= 145 && za <= 148, useY = ya >= 145 && ya <= 148;
+    float rot[NJ_MF], turn[NJ_MF], next[NJ_MF], v[3], *r;
+
+    zr = zr ? zr : ref;
+    yr = yr ? yr : ref;
+    if ((!useZ && !useY) || !parent || (useZ && zr == self) || (useY && yr == self)) {
+        return;
+    }
+    mat_identity(rot);
+    if (useZ) {
+        if (!m3g_align_target(vm, self, parent, zr, za, v)) {
+            return;
+        }
+        m3g_turn_axis(v, 2, rot);
+    }
+    if (useY) {
+        if (!m3g_align_target(vm, self, parent, yr, ya, v)) {
+            return;
+        }
+        if (useZ) {
+            float x = rot[0] * v[0] + rot[4] * v[1] + rot[8] * v[2];
+            float y = rot[1] * v[0] + rot[5] * v[1] + rot[9] * v[2];
+            float len = sqrtf(x * x + y * y);
+
+            if (len < 3.0e-3f) {
+                x = 0.0f;
+                y = len = 1.0f;
+            }
+            v[0] = x / len;
+            v[1] = y / len;
+            v[2] = 0.0f;
+        }
+        m3g_turn_axis(v, 1, turn);
+        mat_mul(rot, turn, next);
+        memcpy(rot, next, sizeof(rot));
+    }
+    r = xable_part(vm, self, "_nj_r");
+    if (r) {
+        memcpy(r, rot, sizeof(rot));
+        xable_recompose(vm, self);
+    }
+}
+
+static void m3g_align_tree(nj_vm *vm, nj_ref node, nj_ref ref, int depth)
+{
+    if (!node || depth > NJ_M3G_MAX_DEPTH) {
+        return;
+    }
+    m3g_align_one(vm, node, ref);
+    if (m3g_is_a(vm, node, NJ_C_SKIN)) {
+        m3g_align_tree(vm, nj_rget(vm, node, m3g_fof(vm, NJ_C_SKIN, "_nj_skeleton",
+                                                     "L" NJ_C_GROUP ";")), ref, depth + 1);
+    } else if (m3g_is_a(vm, node, NJ_C_GROUP)) {
+        nj_ref kids = nj_rget(vm, node, m3g_fof(vm, NJ_C_GROUP, "_nj_kids",
+                                                "L" NJ_C_VECTOR ";"));
+        nj_value a, n;
+        nj_s4 i, count;
+
+        if (!kids || nj_call(vm, kids, NJ_C_VECTOR, "size", "()I", NULL, &n) != NJ_OK) {
+            return;
+        }
+        count = n.i;
+        for (i = 0; i < count; i++) {
+            a.i = i;
+            if (nj_call(vm, kids, NJ_C_VECTOR, "elementAt",
+                        "(I)Ljava/lang/Object;", &a, &n) != NJ_OK) {
+                return;
+            }
+            m3g_align_tree(vm, n.r, ref, depth + 1);
+        }
+    }
+}
+
 NJFN(m3g_node_align)
 {
-    nj_ref self = NJ_THIS(args);
+    nj_ref self = NJ_THIS(args), ref = NJ_ARG_REF(args, 0);
+    nj_u4 mark = nj_root_mark(vm);
 
-    nj_rput(vm, self, m3g_fof(vm, NJ_C_NODE, "_nj_alignZ",
-                              "L" NJ_C_NODE ";"), NJ_ARG_REF(args, 0));
-    nj_iput(vm, self, m3g_fof(vm, NJ_C_NODE, "_nj_alignZA", "I"), 148);
-    return NJ_OK;
+    nj_root(vm, self);
+    nj_root(vm, ref);
+    m3g_align_tree(vm, self, ref ? ref : self, 0);
+    nj_root_release(vm, mark);
+    return vm->exception ? NJ_ERR : NJ_OK;
 }
 NJFN(m3g_node_getAlignmentTarget)
 {
@@ -10668,14 +11572,15 @@ NJFN(m3g_node_getAlignmentTarget)
     if (axis == 148 || axis == 144) {
         got = nj_iget(vm, self, m3g_fof(vm, NJ_C_NODE, "_nj_alignZA", "I"));
         if (axis == 148) {
-            ret->i = got;
+            ret->i = got ? got : 144;
             return NJ_OK;
         }
         ret->i = (got != 0) ? 148 : 144;
         return NJ_OK;
     }
     if (axis == 147) {
-        ret->i = nj_iget(vm, self, m3g_fof(vm, NJ_C_NODE, "_nj_alignYA", "I"));
+        got = nj_iget(vm, self, m3g_fof(vm, NJ_C_NODE, "_nj_alignYA", "I"));
+        ret->i = got ? got : 144;
         return NJ_OK;
     }
     ret->i = 144;
@@ -10708,109 +11613,44 @@ NJFN(m3g_node_getAlignmentReference)
  * Count before filling so short arrays fail without partial writes. Walking
  * twice avoids a fixed-size temporary buffer and supports arbitrarily many
  * children, animation tracks or mesh appearances without extra heap storage. */
+typedef struct {
+    nj_ref out;
+    nj_u4 n;
+} m3g_ref_list;
+
+static int m3g_list_ref(nj_vm *vm, nj_ref ref, void *ud)
+{
+    m3g_ref_list *l = (m3g_ref_list *)ud;
+
+    (void)vm;
+    /* JSR-184 explicitly retains duplicate references in distinct slots. */
+    if (l->out) {
+        nj_array_set_ref(l->out, l->n, ref);
+    }
+    l->n++;
+    return 1;
+}
+
 NJFN(m3g_o3d_getReferences)
 {
-    nj_ref self = NJ_THIS(args);
     nj_ref arr = NJ_ARG_REF(args, 0);
-    nj_s4 n = 0, pass;
-    nj_s4 i;
-    nj_class *grp = nj_class_lookup(vm, NJ_C_GROUP);
-    nj_class *mesh = nj_class_lookup(vm, NJ_C_MESH);
-    int is_mesh = mesh && nj_class_is_subclass_of(self->cls, mesh);
-    static const struct {
-        const char *cls;
-        const char *fld;
-        const char *desc;
-    } table[] = {
-        { NJ_C_WORLD,    "_nj_cam",       "L" NJ_C_CAMERA ";" },
-        { NJ_C_WORLD,    "_nj_bg",        "L" NJ_C_BG ";" },
-        { NJ_C_SPRITE3D, "_nj_img",       "L" NJ_C_IMAGE2D ";" },
-        { NJ_C_SPRITE3D, "_nj_app",       "L" NJ_C_APPEAR ";" },
-        { NJ_C_MESH,     "_nj_vb",        "L" NJ_C_VBUF ";" },
-        { NJ_C_APPEAR,   "_nj_mat",       "L" NJ_C_MAT ";" },
-        { NJ_C_APPEAR,   "_nj_pm",        "L" NJ_C_POLY ";" },
-        { NJ_C_APPEAR,   "_nj_cm",        "L" NJ_C_COMP ";" },
-        { NJ_C_APPEAR,   "_nj_tex0",      "L" NJ_C_TEX2D ";" },
-        { NJ_C_APPEAR,   "_nj_tex1",      "L" NJ_C_TEX2D ";" },
-        { NJ_C_TEX2D,    "_nj_img",       "L" NJ_C_IMAGE2D ";" },
-        { NJ_C_BG,       "_nj_img",       "L" NJ_C_IMAGE2D ";" },
-        { NJ_C_ATRACK,   "_nj_kfs",       "L" NJ_C_KFS ";" },
-        { NJ_C_ATRACK,   "_nj_ctl",       "L" NJ_C_ACTL ";" },
-        { NJ_C_VBUF,     "_nj_positions", "L" NJ_C_VARR ";" },
-        { NJ_C_VBUF,     "_nj_normals",   "L" NJ_C_VARR ";" },
-        { NJ_C_VBUF,     "_nj_colors",    "L" NJ_C_VARR ";" },
-        { NJ_C_VBUF,     "_nj_tex0",      "L" NJ_C_VARR ";" }
-    };
+    m3g_ref_list l = { 0, 0u };
 
-    /* JSR-184 explicitly retains duplicate references in distinct slots. */
-#define M3G_REF_PUSH(expr)                                                   \
-    do {                                                                    \
-        nj_ref ref_ = (expr);                                                \
-        if (ref_) {                                                         \
-            if (pass) nj_array_set_ref(arr, (nj_u4)n, ref_);                  \
-            n++;                                                            \
-        }                                                                   \
-    } while (0)
-
-    for (pass = 0; pass < (arr ? 2 : 1); pass++) {
-        n = 0;
-        for (i = 0; i < 3; i++) {
-            nj_ref v = NULL;
-
-            if (i == 0) {
-                v = nj_rget(vm, self, m3g_fof(vm, NJ_C_O3D, "_nj_tracks",
-                                              "L" NJ_C_VECTOR ";"));
-            } else if (i == 1 && grp && nj_class_is_subclass_of(self->cls, grp)) {
-                v = nj_rget(vm, self, m3g_fof(vm, NJ_C_GROUP, "_nj_kids",
-                                              "L" NJ_C_VECTOR ";"));
-            } else if (i == 2 && is_mesh) {
-                v = nj_rget(vm, self, m3g_fof(vm, NJ_C_MESH, "_nj_subs",
-                                              "L" NJ_C_VECTOR ";"));
-            }
-            if (v) {
-                nj_value sz;
-                nj_s4 k;
-                nj_status st = nj_call(vm, v, NJ_C_VECTOR, "size", "()I", NULL, &sz);
-                if (st != NJ_OK) return st;
-                for (k = 0; k < sz.i; k++) {
-                    nj_value a, e;
-                    a.i = k;
-                    st = nj_call(vm, v, NJ_C_VECTOR, "elementAt",
-                                  "(I)Ljava/lang/Object;", &a, &e);
-                    if (st != NJ_OK) return st;
-                    M3G_REF_PUSH(e.r);
-                }
-            }
-        }
-        if (is_mesh) {
-            nj_ref ibs = nj_rget(vm, self, m3g_fof(vm, NJ_C_MESH, "_nj_ibs",
-                                                 "[L" NJ_C_IBUF ";"));
-            if (ibs) {
-                nj_u4 k;
-                for (k = 0; k < nj_array_length(ibs); k++) {
-                    M3G_REF_PUSH(nj_array_get_ref(ibs, k));
-                }
-            } else {
-                /* Single-submesh constructors store only this one slot. */
-                M3G_REF_PUSH(nj_rget(vm, self, m3g_fof(vm, NJ_C_MESH, "_nj_ib",
-                                                       "L" NJ_C_IBUF ";")));
-            }
-        }
-        for (i = 0; i < (nj_s4)(sizeof(table) / sizeof(table[0])); i++) {
-            nj_class *c = nj_class_lookup(vm, table[i].cls);
-            nj_field *f;
-
-            if (!c || !nj_class_is_subclass_of(self->cls, c)) continue;
-            f = nj_field_lookup(vm, table[i].cls, table[i].fld, table[i].desc, 0);
-            if (f) M3G_REF_PUSH(nj_rget(vm, self, f));
-        }
-        if (!pass && arr && arr->length < (nj_u4)n) {
+    if (!m3g_each_ref(vm, NJ_THIS(args), m3g_list_ref, &l)) {
+        return NJ_ERR;
+    }
+    if (arr) {
+        if (arr->length < l.n) {
             NJ_THROW(vm, "java/lang/IllegalArgumentException",
                      "references array is too small");
         }
+        l.out = arr;
+        l.n = 0u;
+        if (!m3g_each_ref(vm, NJ_THIS(args), m3g_list_ref, &l)) {
+            return NJ_ERR;
+        }
     }
-#undef M3G_REF_PUSH
-    ret->i = n;
+    ret->i = (nj_s4)l.n;
     return NJ_OK;
 }
 M3G_REF_SET(m3g_o3d_setUserObject, NJ_C_O3D, "_nj_user", "Ljava/lang/Object;")
@@ -10838,7 +11678,7 @@ NJFN(m3g_poly_init)
 
     nj_iput(vm, self, m3g_fof(vm, NJ_C_POLY, "_nj_winding", "I"), 168); /* CCW */
     nj_iput(vm, self, m3g_fof(vm, NJ_C_POLY, "_nj_culling", "I"), 160); /* BACK */
-    nj_iput(vm, self, m3g_fof(vm, NJ_C_POLY, "_nj_shading", "I"), 164); /* FLAT */
+    nj_iput(vm, self, m3g_fof(vm, NJ_C_POLY, "_nj_shading", "I"), 165); /* SMOOTH */
     nj_iput(vm, self, m3g_fof(vm, NJ_C_POLY, "_nj_persp", "Z"), 1);
     nj_iput(vm, self, m3g_fof(vm, NJ_C_POLY, "_nj_twosided", "Z"), 0);
     nj_iput(vm, self, m3g_fof(vm, NJ_C_POLY, "_nj_localcam", "Z"), 0);
@@ -11079,51 +11919,29 @@ M3G_REF_SET(m3g_vbuf_setNormals, NJ_C_VBUF, "_nj_normals", "L" NJ_C_VARR ";")
 M3G_REF_GET(m3g_vbuf_getNormals, NJ_C_VBUF, "_nj_normals", "L" NJ_C_VARR ";")
 M3G_REF_GET(m3g_vbuf_getColors, NJ_C_VBUF, "_nj_colors", "L" NJ_C_VARR ";")
 
-/*
- * The float[] getters answer the values a title handed in, with the bias
- * and scale the JSR says to apply.  A vertex with no scale array is scaled
- * by 1, which is what a VertexBuffer that never called setScale() means.
- */
-static float m3g_vbuf_scale(nj_vm *vm, nj_ref self, nj_s4 comp)
+static nj_status m3g_vbuf_scale_bias(nj_vm *vm, nj_ref self, nj_ref va,
+                                     const char *scale, const char *bias,
+                                     nj_ref out, nj_u4 need)
 {
-    nj_ref s = nj_rget(vm, self, m3g_fof(vm, NJ_C_VBUF, "_nj_scale", "[F"));
-
-    if (!s || (nj_s4)s->length <= comp) {
-        return 1.0f;
-    }
-    return ((const float *)s->u.bytes)[comp];
-}
-static void m3g_vbuf_read(nj_vm *vm, nj_ref va, nj_ref out, nj_s4 per_vertex,
-                          nj_ref self)
-{
-    nj_ref data;
-    nj_s4 nverts, comp, i, c;
-    float bias;
+    nj_ref b;
+    float *dst;
+    nj_u4 k;
 
     if (!va || !out) {
-        return;
+        return NJ_OK;
     }
-    data = nj_rget(vm, va, m3g_fof(vm, NJ_C_VARR, "_nj_data", "[S"));
-    nverts = nj_iget(vm, va, m3g_fof(vm, NJ_C_VARR, "_nj_numVerts", "I"));
-    /* The stride of the stored array is the component COUNT; the component
-       size is only how wide one component is. */
-    comp = nj_iget(vm, va, m3g_fof(vm, NJ_C_VARR, "_nj_numComp", "I"));
-    bias = bits2f(nj_iget(vm, self, m3g_fof(vm, NJ_C_VBUF, "_nj_bias", "F")));
-    for (i = 0; i < nverts; i++) {
-        for (c = 0; c < per_vertex; c++) {
-            float v = 0.0f;
-
-            if (data && c < comp && i * comp + c < (nj_s4)data->length) {
-                v = (float)((const nj_s2 *)data->u.bytes)[i * comp + c];
-            } else if (c == 3) {
-                v = 1.0f;               /* the W a position implies */
-            }
-            if (i * per_vertex + c < (nj_s4)out->length) {
-                ((float *)out->u.bytes)[i * per_vertex + c] =
-                    v * m3g_vbuf_scale(vm, self, c) + bias;
-            }
-        }
+    if (nj_array_length(out) < need) {
+        return nj_throw(vm, "java/lang/IllegalArgumentException",
+                        "the scale and bias array is too short");
     }
+    dst = (float *)nj_array_data(out);
+    b = nj_rget(vm, self, m3g_fof(vm, NJ_C_VBUF, bias, "[F"));
+    dst[0] = bits2f(nj_iget(vm, self, m3g_fof(vm, NJ_C_VBUF, scale, "F")));
+    for (k = 1u; k < need; k++) {
+        dst[k] = b && nj_array_length(b) >= k
+               ? ((const float *)nj_array_data(b))[k - 1u] : 0.0f;
+    }
+    return NJ_OK;
 }
 NJFN(m3g_vbuf_getPositions)
 {
@@ -11132,20 +11950,29 @@ NJFN(m3g_vbuf_getPositions)
                          m3g_fof(vm, NJ_C_VBUF, "_nj_positions",
                                  "L" NJ_C_VARR ";"));
 
-    m3g_vbuf_read(vm, pos, NJ_ARG_REF(args, 0), 4, self);
     ret->r = pos;
-    return NJ_OK;
+    return m3g_vbuf_scale_bias(vm, self, pos, "_nj_bias", "_nj_scale",
+                               NJ_ARG_REF(args, 0), 4u);
 }
 NJFN(m3g_vbuf_getTexCoords)
 {
     nj_ref self = NJ_THIS(args);
-    nj_ref tex = nj_rget(vm, self,
-                         m3g_fof(vm, NJ_C_VBUF, "_nj_tex0",
-                                 "L" NJ_C_VARR ";"));
+    nj_ref tex;
+    int unit = NJ_ARG_INT(args, 0);
 
-    m3g_vbuf_read(vm, tex, NJ_ARG_REF(args, 1), 2, self);
+    if (unit < 0 || unit > 1) {
+        NJ_THROW(vm, "java/lang/IndexOutOfBoundsException",
+                 "texture unit 0 or 1");
+    }
+    tex = nj_rget(vm, self, m3g_fof(vm, NJ_C_VBUF, unit ? "_nj_tex1" : "_nj_tex0",
+                                    "L" NJ_C_VARR ";"));
     ret->r = tex;
-    return NJ_OK;
+    return m3g_vbuf_scale_bias(vm, self, tex,
+                               unit ? "_nj_texScale1" : "_nj_texScale",
+                               unit ? "_nj_texBias1" : "_nj_texBias",
+                               NJ_ARG_REF(args, 1),
+                               tex && nj_iget(vm, tex, m3g_fof(vm, NJ_C_VARR,
+                                              "_nj_numComp", "I")) == 3 ? 4u : 3u);
 }
 
 /* ---- World --------------------------------------------------------- */
@@ -11288,7 +12115,7 @@ static void collect_lights_walk(nj_vm *vm, nj_ref o, nj_ref *out, float *mats,
             return;              /* a light under a hidden node lights nothing */
         }
     }
-    cn = nj_ref_class_name(o);
+    cn = m3g_kind(o);
     memcpy(model, parent, sizeof(model));
     m = nj_rget(vm, o, nj_field_lookup(vm, NJ_C_XABLE, "_nj_m", "[F", 0));
     if (m && nj_array_length(m) >= 16) {
@@ -11357,8 +12184,13 @@ static nj_u4 jr_sprite(nj_vm *vm, nj_ref self, nj_ref sprite, nj_ref world,
     if (!image || !app) { return 0u; }
     iw = nj_iget(vm, image, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_w", "I"));
     ih = nj_iget(vm, image, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_h", "I"));
-    fmt = m3g_image_format(vm, image);
-    pixels = nj_rget(vm, image, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_pixels", "[B"));
+    fmt = m3g_image_layout(vm, image);
+    if (fmt >= 96 && fmt <= 98) {
+        pixels = m3g_image_rgba(vm, image);
+        fmt = 100;
+    } else {
+        pixels = nj_rget(vm, image, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_pixels", "[B"));
+    }
     if (iw <= 0 || ih <= 0 || (fmt != 99 && fmt != 100) || !pixels) { return 0u; }
     /* Divide before multiplying: dimensions and array bounds are untrusted. */
     if ((nj_size)iw > (nj_size)nj_array_length(pixels) / (fmt == 100 ? 4u : 3u) /
@@ -11750,24 +12582,210 @@ static int m3g_skin_pose(nj_vm *vm, nj_ref mesh, float **pos_out,
     return 1;
 }
 
+typedef struct {
+    const nj_s2 *v;
+    nj_s4 comp, n;
+    float unit;
+} m3g_view;
+
+static int m3g_view_of(nj_vm *vm, nj_ref va, m3g_view *w)
+{
+    nj_ref data;
+
+    memset(w, 0, sizeof(*w));
+    if (!va || !m3g_is_a(vm, va, NJ_C_VARR) ||
+        nj_iget(vm, va, m3g_fof(vm, NJ_C_VARR, "_nj_first", "I")) != 0) {
+        return 0;
+    }
+    data = nj_rget(vm, va, m3g_fof(vm, NJ_C_VARR, "_nj_data", "[S"));
+    w->comp = nj_iget(vm, va, m3g_fof(vm, NJ_C_VARR, "_nj_numComp", "I"));
+    w->n = nj_iget(vm, va, m3g_fof(vm, NJ_C_VARR, "_nj_numVerts", "I"));
+    w->unit = nj_iget(vm, va, m3g_fof(vm, NJ_C_VARR, "_nj_ctype", "I")) == 2
+            ? 1.0f / 65536.0f : 1.0f;
+    if (!data || w->comp < 2 || w->n <= 0 ||
+        (nj_u8)w->comp * (nj_u8)w->n > (nj_u8)nj_array_length(data)) {
+        return 0;
+    }
+    w->v = (const nj_s2 *)nj_array_data(data);
+    return w->v != NULL;
+}
+
+static void m3g_vbuf_frame(nj_vm *vm, nj_ref vb, float *scale, float *bias)
+{
+    nj_ref b = nj_rget(vm, vb, m3g_fof(vm, NJ_C_VBUF, "_nj_scale", "[F"));
+
+    *scale = bits2f(nj_iget(vm, vb, m3g_fof(vm, NJ_C_VBUF, "_nj_bias", "F")));
+    if (!(*scale > 0.0f) && !(*scale < 0.0f)) {
+        *scale = 1.0f;
+    }
+    bias[0] = bias[1] = bias[2] = 0.0f;
+    if (b && nj_array_length(b) >= 3u) {
+        memcpy(bias, nj_array_data(b), sizeof(float) * 3u);
+    }
+}
+
+static float *m3g_morph_pose(nj_vm *vm, nj_ref mesh, float **nrm, nj_s4 *count)
+{
+    static const char *names[2] = { "_nj_positions", "_nj_normals" };
+    nj_ref vb = nj_rget(vm, mesh, m3g_fof(vm, NJ_C_MESH, "_nj_vb",
+                                          "L" NJ_C_VBUF ";"));
+    nj_ref targets = nj_rget(vm, mesh, m3g_fof(vm, NJ_C_MORPH, "_nj_morphs",
+                                               "[L" NJ_C_VBUF ";"));
+    nj_ref weights = nj_rget(vm, mesh, m3g_fof(vm, NJ_C_MORPH, "_nj_weights", "[F"));
+    m3g_view base[2], t;
+    const float *w;
+    float *out, scale, bias[3];
+    nj_u4 k, nt;
+    nj_s4 i, c, set, sets, n;
+
+    *nrm = NULL;
+    *count = 0;
+    if (!vb || !m3g_is_a(vm, vb, NJ_C_VBUF) || !targets || !weights) {
+        return NULL;
+    }
+    w = (const float *)nj_array_data(weights);
+    nt = nj_array_length(targets) < nj_array_length(weights)
+       ? nj_array_length(targets) : nj_array_length(weights);
+    for (k = 0u; k < nt && w[k] == 0.0f; k++) {
+    }
+    if (k == nt || !m3g_view_of(vm, nj_rget(vm, vb, m3g_fof(vm, NJ_C_VBUF, names[0],
+                                "L" NJ_C_VARR ";")), &base[0]) || base[0].comp < 3) {
+        return NULL;
+    }
+    n = base[0].n;
+    sets = m3g_view_of(vm, nj_rget(vm, vb, m3g_fof(vm, NJ_C_VBUF, names[1],
+                       "L" NJ_C_VARR ";")), &base[1]) &&
+           base[1].comp >= 3 && base[1].n >= n ? 2 : 1;
+    out = (float *)nj_host_alloc(vm, (nj_size)n * (nj_size)sets * 3u * sizeof(float));
+    if (!out) {
+        return NULL;
+    }
+    memset(out, 0, (nj_size)n * (nj_size)sets * 3u * sizeof(float));
+    for (set = 0; set < sets; set++) {
+        float *dst = out + (nj_size)set * (nj_size)n * 3u;
+        float keep = 1.0f;
+
+        for (k = 0u; k <= nt; k++) {
+            nj_ref tvb = k < nt ? nj_array_get_ref(targets, k) : 0;
+            float part = k < nt ? w[k] : keep;
+
+            if (k == nt) {
+                t = base[set];
+            } else if (part == 0.0f || !tvb ||
+                       !m3g_view_of(vm, nj_rget(vm, tvb, m3g_fof(vm, NJ_C_VBUF,
+                                    names[set], "L" NJ_C_VARR ";")), &t) ||
+                       t.comp < 3 || t.n < n) {
+                continue;
+            } else {
+                keep -= part;
+            }
+            for (i = 0; i < n; i++) {
+                for (c = 0; c < 3; c++) {
+                    dst[i * 3 + c] += part * t.unit *
+                        (float)t.v[(nj_size)i * (nj_size)t.comp + (nj_size)c];
+                }
+            }
+        }
+    }
+    m3g_vbuf_frame(vm, vb, &scale, bias);
+    for (i = 0; i < n; i++) {
+        for (c = 0; c < 3; c++) {
+            out[i * 3 + c] = out[i * 3 + c] * scale + bias[c];
+        }
+    }
+    *nrm = sets == 2 ? out + (nj_size)n * 3u : NULL;
+    *count = n;
+    return out;
+}
+
+enum { M3G_FEW_PARTS = 32 };
+typedef struct m3g_part {
+    nj_ref ib, app;
+    float *pos, *nrm, *own;
+    nj_s4 n;
+    nj_u4 node;
+    nj_u4 key;
+} m3g_part;
+
+static nj_u4 m3g_part_key(nj_vm *vm, nj_ref app)
+{
+    nj_s4 layer = 0, blend = 68;
+
+    if (app) {
+        nj_ref cm = m3g_ref(vm, app, NJ_HF_M3G_APPEAR_CM);
+
+        layer = nj_iget(vm, app, m3g_fof(vm, NJ_C_APPEAR, "_nj_layer", "I"));
+        if (cm) {
+            blend = m3g_int(vm, cm, NJ_HF_M3G_COMP_BLEND);
+        }
+    }
+    if (layer < -64) { layer = -64; }
+    if (layer > 63) { layer = 63; }
+    return (nj_u4)(layer + 64) * 2u + (blend == 68 ? 0u : 1u);
+}
+
 static nj_u4 m3g_world_draw(nj_vm *vm, nj_ref self, nj_ref root,
                             nj_ref *meshes, float *mats, nj_u4 n,
                             const nj_ref *slights, const float *slmats,
                             nj_s4 snlights)
 {
-    nj_u4 i, drawn = 0u;
+    nj_u4 i, drawn = 0u, total = 0u, count = 0u, last = 0u;
+    nj_field *scope = m3g_fof(vm, NJ_C_NODE, "_nj_scope", "I");
+    nj_ref eye = 0;
+    nj_s4 seen = -1;
+    int ordered = 1;
+    m3g_part few[M3G_FEW_PARTS], *parts = few;
+    nj_u4 few_order[M3G_FEW_PARTS], *order = few_order;
     m3g_frame frame;                /* the Graphics3D half, per pass */
 
     frame.valid = 0;
 
     for (i = 0u; i < n; i++) {
-        nj_ref vb, ib = 0, app = 0, subs;
-        m3g_jr r;
+        const char *cn = m3g_kind(meshes[i]);
+        nj_s4 subs = 1;
 
-        const char *cn = nj_ref_class_name(meshes[i]);
+        if (!cn || (strcmp(cn, NJ_C_SPRITE3D) != 0 && strcmp(cn, NJ_C_M3G_SPRITE) != 0)) {
+            subs = get_submesh_count(vm, meshes[i]);
+        }
+        total += subs > 0 ? (nj_u4)subs : 0u;
+    }
+    if (total > M3G_FEW_PARTS) {
+        parts = (m3g_part *)nj_host_alloc(vm, (nj_size)total *
+                                          (sizeof(*parts) + sizeof(*order)));
+        if (!parts) {
+            return 0u;
+        }
+        order = (nj_u4 *)(parts + total);
+    }
+    if (m3g_is_a(vm, root, NJ_C_WORLD)) {
+        eye = nj_rget(vm, root, m3g_fof(vm, NJ_C_WORLD, "_nj_cam",
+                                        "L" NJ_C_CAMERA ";"));
+    }
+    if (!eye) {
+        eye = nj_rget(vm, self, m3g_fof(vm, NJ_C_G3D, "_nj_camera",
+                                        "L" NJ_C_CAMERA ";"));
+    }
+    if (eye) {
+        seen = ~nj_iget(vm, eye, scope);
+    }
+    for (i = 0u; i < n; i++) {
+        nj_ref vb, ib = 0, app = 0, subs;
+
+        const char *cn = m3g_kind(meshes[i]);
+
+        if (!(seen & ~nj_iget(vm, meshes[i], scope))) {
+            continue;
+        }
         if (cn && (strcmp(cn, NJ_C_SPRITE3D) == 0 || strcmp(cn, NJ_C_M3G_SPRITE) == 0)) {
-            drawn += jr_sprite(vm, self, meshes[i], root,
-                               mats + (nj_size)i * 16u, &frame);
+            m3g_part *p = &parts[count];
+
+            memset(p, 0, sizeof(*p));
+            p->node = i;
+            p->key = m3g_part_key(vm, nj_rget(vm, meshes[i],
+                m3g_fof(vm, NJ_C_SPRITE3D, "_nj_app", "L" NJ_C_APPEAR ";")));
+            ordered = ordered && p->key >= last;
+            last = p->key;
+            count++;
             continue;
         }
         vb = nj_rget(vm, meshes[i], nj_field_lookup(vm, NJ_C_MESH, "_nj_vb",
@@ -11782,8 +12800,8 @@ static nj_u4 m3g_world_draw(nj_vm *vm, nj_ref self, nj_ref root,
         {
             nj_ref ibs = nj_rget(vm, meshes[i], m3g_fof(vm, NJ_C_MESH,
                                      "_nj_ibs", "[L" NJ_C_IBUF ";"));
-            nj_s4 k, count = get_submesh_count(vm, meshes[i]);
-            float *posed = NULL, *posed_nrm = NULL;
+            nj_s4 k, nsub = get_submesh_count(vm, meshes[i]);
+            float *posed = NULL, *posed_nrm = NULL, *own = NULL;
             nj_s4 posed_n = 0;
 
             /*
@@ -11795,9 +12813,12 @@ static nj_u4 m3g_world_draw(nj_vm *vm, nj_ref self, nj_ref root,
             if (cn && strcmp(cn, NJ_C_SKIN) == 0) {
                 (void)m3g_skin_pose(vm, meshes[i], &posed, &posed_nrm,
                                     &posed_n);
+            } else if (cn && strcmp(cn, NJ_C_MORPH) == 0) {
+                own = posed = m3g_morph_pose(vm, meshes[i], &posed_nrm, &posed_n);
             }
-            for (k = 0; k < count; k++) {
+            for (k = 0; k < nsub && count < total; k++) {
                 nj_value a0, rr;
+                m3g_part *p = &parts[count];
                 app = 0;
                 if (ibs) ib = nj_array_get_ref(ibs, (nj_u4)k);
                 if (subs) {
@@ -11809,22 +12830,77 @@ static nj_u4 m3g_world_draw(nj_vm *vm, nj_ref self, nj_ref root,
                     app = rr.r;
                 }
                 if (!app || !ib) continue;
-                if (jr_setup(vm, self, vb, ib, app, root, slights, slmats,
-                             snlights, mats + (nj_size)i * 16u, &frame, &r)) {
-                    if (posed) {
-                        r.posed_pos = posed;
-                        r.posed_nrm = posed_nrm;
-                        r.posed_n = posed_n;
-                    }
-#if NJ_ENABLE_FSR2
-                    r.hd_node = meshes[i];
-#endif
-                    drawn += jr_draw(&r);
-                }
+                p->ib = ib;
+                p->app = app;
+                p->pos = posed;
+                p->nrm = posed_nrm;
+                p->n = posed_n;
+                p->own = own;
+                own = NULL;
+                p->node = i;
+                p->key = m3g_part_key(vm, app);
+                ordered = ordered && p->key >= last;
+                last = p->key;
+                count++;
+            }
+            if (own) {
+                nj_host_free(vm, own);
             }
             /* The pose lives on the SkinnedMesh object now (cached there by
                m3g_skin_pose), so there is nothing to free here. */
         }
+    }
+    if (ordered) {
+        for (i = 0u; i < count; i++) {
+            order[i] = i;
+        }
+    } else {
+        nj_u4 at[257];
+
+        memset(at, 0, sizeof(at));
+        for (i = 0u; i < count; i++) {
+            at[parts[i].key + 1u]++;
+        }
+        for (i = 1u; i < 257u; i++) {
+            at[i] += at[i - 1u];
+        }
+        for (i = 0u; i < count; i++) {
+            order[at[parts[i].key]++] = i;
+        }
+    }
+    for (i = 0u; i < count; i++) {
+        const m3g_part *p = &parts[order[i]];
+        nj_ref node = meshes[p->node];
+        m3g_jr r;
+
+        if (!p->app) {
+            drawn += jr_sprite(vm, self, node, root,
+                               mats + (nj_size)p->node * 16u, &frame);
+            continue;
+        }
+        if (jr_setup(vm, self, nj_rget(vm, node, nj_field_lookup(vm, NJ_C_MESH,
+                         "_nj_vb", "L" NJ_C_VBUF ";", 0)),
+                     p->ib, p->app, root, slights, slmats,
+                     snlights, mats + (nj_size)p->node * 16u, &frame, &r)) {
+            if (p->pos) {
+                r.posed_pos = p->pos;
+                r.posed_nrm = p->nrm;
+                r.posed_n = p->n;
+            }
+            r.scope = ~nj_iget(vm, node, scope);
+#if NJ_ENABLE_FSR2
+            r.hd_node = node;
+#endif
+            drawn += jr_draw(&r);
+        }
+    }
+    for (i = 0u; i < count; i++) {
+        if (parts[i].own) {
+            nj_host_free(vm, parts[i].own);
+        }
+    }
+    if (parts != few) {
+        nj_host_free(vm, parts);
     }
     return drawn;
 }
@@ -12080,6 +13156,7 @@ NJFN(m3g_img2d_init_pixels)
     nj_s4 w = NJ_ARG_INT(args, 1);
     nj_s4 h = NJ_ARG_INT(args, 2);
     nj_ref px = NJ_ARG_REF(args, 3);
+    nj_u4 mark;
 
     if (fmt < 96 || fmt > 100) {
         return nj_throw(vm, "java/lang/IllegalArgumentException", "image format");
@@ -12104,12 +13181,22 @@ NJFN(m3g_img2d_init_pixels)
         return nj_throw(vm, "java/lang/IllegalArgumentException",
                         "image byte array too small");
     }
+    mark = nj_root_mark(vm);
+    nj_root(vm, self);
+    nj_root(vm, px);
+    px = nj_root(vm, m3g_array_copy(vm, "B", px, (nj_u4)w * (nj_u4)h *
+                                    m3g_image_bpp((nj_u4)fmt), 1u));
+    if (!px) {
+        nj_root_release(vm, mark);
+        return nj_throw_oom(vm);
+    }
     nj_iput(vm, self, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_fmt", "I"),
             fmt);
     nj_iput(vm, self, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_w", "I"), w);
     nj_iput(vm, self, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_h", "I"), h);
     nj_rput(vm, self, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_pixels", "[B"), px);
     m3g_image_dirty(vm, self);
+    nj_root_release(vm, mark);
     return NJ_OK;
 }
 /*
@@ -12192,7 +13279,8 @@ static nj_status m3g_img2d_from_palette(nj_vm *vm, nj_ref self, nj_ref idx,
         return nj_throw_oom(vm);
     }
     m3g_expand_palette(ip, n, pp, bpp, entries, (nj_u4)fmt, op);
-    nj_iput(vm, self, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_fmt", "I"), 100);
+    nj_iput(vm, self, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_fmt", "I"),
+            (nj_s4)((nj_u4)fmt | M3G_IMAGE_WIDE));
     nj_rput(vm, self, m3g_fof(vm, NJ_C_IMAGE2D, "_nj_pixels", "[B"), out);
     nj_root_release(vm, mark);
     return NJ_OK;
@@ -12293,20 +13381,450 @@ NJFN(m3g_xf_transform_array)
 /* ---- Group, Image2D and Transform natives listed above ------------- */
 /* (registration rows live in the table below)                          */
 
-/*
- * Group.pick(): "the ray hit nothing" is 0, and nothing here can hit
- * anything yet.  The two overloads differ in the far plane they take - a
- * distance or a Camera - and both answer the same way.
- */
+typedef struct {
+    float from[3], dir[3];
+    nj_s4 scope;
+    nj_ref node;
+    nj_s4 part;
+    float dist, tex[4], nrm[3];
+} m3g_pick;
+
+typedef struct {
+    m3g_view pos, nrm, tex;
+    const float *pose, *pose_nrm, *tmat;
+    nj_s4 posed;
+    float scale, bias[3], tscale, tbias[2];
+    float from[3], dir[3];
+    nj_ref node;
+    nj_s4 part;
+    int front, back;
+} m3g_shape;
+
+static int m3g_ray_into(const float *m, const m3g_pick *q, m3g_shape *s)
+{
+    double a = m[0], b = m[1], c = m[2], d = m[4], e = m[5], f = m[6];
+    double g = m[8], h = m[9], i = m[10];
+    double inv[9], det;
+    int k;
+
+    inv[0] = e * i - f * h;
+    inv[1] = c * h - b * i;
+    inv[2] = b * f - c * e;
+    inv[3] = f * g - d * i;
+    inv[4] = a * i - c * g;
+    inv[5] = c * d - a * f;
+    inv[6] = d * h - e * g;
+    inv[7] = b * g - a * h;
+    inv[8] = a * e - b * d;
+    det = a * inv[0] + b * inv[3] + c * inv[6];
+    if (det == 0.0 || !isfinite(1.0 / det)) {
+        return 0;
+    }
+    for (k = 0; k < 3; k++) {
+        const double *r = inv + k * 3;
+
+        s->from[k] = (float)((r[0] * ((double)q->from[0] - m[3]) +
+                              r[1] * ((double)q->from[1] - m[7]) +
+                              r[2] * ((double)q->from[2] - m[11])) / det);
+        s->dir[k] = (float)((r[0] * q->dir[0] + r[1] * q->dir[1] +
+                             r[2] * q->dir[2]) / det);
+    }
+    return 1;
+}
+
+static void m3g_shape_point(const m3g_shape *s, nj_s4 at, double *out)
+{
+    nj_s4 c;
+
+    for (c = 0; c < 3; c++) {
+        out[c] = s->pose && at < s->posed
+            ? (double)s->pose[(nj_size)at * 3u + (nj_size)c]
+            : (double)s->pos.v[(nj_size)at * (nj_size)s->pos.comp + (nj_size)c] *
+              s->pos.unit * s->scale + s->bias[c];
+    }
+}
+
+static void m3g_pick_face(const m3g_shape *s, const nj_s4 *at, m3g_pick *q)
+{
+    double p[3][3], x[3], y[3], n[3], h[3], den, dist, area, u, v, len;
+    float share[3];
+    int c, k;
+
+    for (k = 0; k < 3; k++) {
+        m3g_shape_point(s, at[k], p[k]);
+    }
+    for (c = 0; c < 3; c++) {
+        x[c] = p[1][c] - p[0][c];
+        y[c] = p[2][c] - p[0][c];
+    }
+    n[0] = x[1] * y[2] - x[2] * y[1];
+    n[1] = x[2] * y[0] - x[0] * y[2];
+    n[2] = x[0] * y[1] - x[1] * y[0];
+    den = n[0] * s->dir[0] + n[1] * s->dir[1] + n[2] * s->dir[2];
+    if (den == 0.0 || !(den < 0.0 ? s->front : s->back)) {
+        return;
+    }
+    dist = (n[0] * (p[0][0] - s->from[0]) + n[1] * (p[0][1] - s->from[1]) +
+            n[2] * (p[0][2] - s->from[2])) / den;
+    if (!(dist > 0.0) || !(dist < (double)q->dist)) {
+        return;
+    }
+    area = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+    for (c = 0; c < 3; c++) {
+        h[c] = s->from[c] + s->dir[c] * dist - p[0][c];
+    }
+    u = ((h[1] * y[2] - h[2] * y[1]) * n[0] + (h[2] * y[0] - h[0] * y[2]) * n[1] +
+         (h[0] * y[1] - h[1] * y[0]) * n[2]) / area;
+    v = ((x[1] * h[2] - x[2] * h[1]) * n[0] + (x[2] * h[0] - x[0] * h[2]) * n[1] +
+         (x[0] * h[1] - x[1] * h[0]) * n[2]) / area;
+    if (!(u >= -1.0e-6) || !(v >= -1.0e-6) || !(u + v <= 1.000001)) {
+        return;
+    }
+    q->dist = (float)dist;
+    q->node = s->node;
+    q->part = s->part;
+    share[0] = (float)(1.0 - u - v);
+    share[1] = (float)u;
+    share[2] = (float)v;
+    q->nrm[0] = q->nrm[1] = q->nrm[2] = 0.0f;
+    memset(q->tex, 0, sizeof(q->tex));
+    for (k = 0; k < 3; k++) {
+        for (c = 0; c < 3; c++) {
+            if (s->pose_nrm && at[k] < s->posed) {
+                q->nrm[c] += share[k] * s->pose_nrm[at[k] * 3 + c];
+            } else if (s->nrm.v && at[k] < s->nrm.n) {
+                q->nrm[c] += share[k] *
+                    (float)s->nrm.v[(nj_size)at[k] * (nj_size)s->nrm.comp + (nj_size)c];
+            }
+        }
+        for (c = 0; c < 2 && s->tex.v && at[k] < s->tex.n; c++) {
+            q->tex[c] += share[k] * (s->tbias[c] + s->tscale * s->tex.unit *
+                (float)s->tex.v[(nj_size)at[k] * (nj_size)s->tex.comp + (nj_size)c]);
+        }
+    }
+    len = sqrt((double)q->nrm[0] * q->nrm[0] + (double)q->nrm[1] * q->nrm[1] +
+               (double)q->nrm[2] * q->nrm[2]);
+    for (c = 0; c < 3; c++) {
+        q->nrm[c] = len > 0.0 ? (float)(q->nrm[c] / len) : (c == 2 ? 1.0f : 0.0f);
+    }
+    if (s->tmat && s->tex.v) {
+        float st = q->tex[0], tt = q->tex[1];
+
+        q->tex[0] = s->tmat[0] * st + s->tmat[1] * tt + s->tmat[3];
+        q->tex[1] = s->tmat[4] * st + s->tmat[5] * tt + s->tmat[7];
+    }
+}
+
+static void m3g_pick_run(const m3g_shape *s, const nj_s4 *idx, nj_s4 n,
+                         nj_s4 base, int strip, m3g_pick *q)
+{
+    nj_s4 k, c, at[3];
+
+    if (!idx && (base < 0 || base >= s->pos.n)) {
+        return;
+    }
+    if (!idx && n > s->pos.n - base) {
+        n = s->pos.n - base;
+    }
+    for (k = 0; k + 2 < n; k += strip ? 1 : 3) {
+        for (c = 0; c < 3; c++) {
+            nj_s4 from = strip && (k & 1) && c < 2 ? 1 - c : c;
+
+            at[c] = idx ? idx[(nj_size)base + (nj_size)(k + from)] : base + k + from;
+            if (at[c] < 0 || at[c] >= s->pos.n) {
+                break;
+            }
+        }
+        if (c == 3 && at[0] != at[1] && at[0] != at[2] && at[1] != at[2]) {
+            m3g_pick_face(s, at, q);
+        }
+    }
+}
+
+static void m3g_pick_part(nj_vm *vm, nj_ref ib, const m3g_shape *s, m3g_pick *q)
+{
+    const char *cn = nj_ref_class_name(ib);
+    nj_field *f = nj_field_lookup(vm, cn, "_nj_ib_data", "[I", 0);
+    nj_ref data = f ? nj_rget(vm, ib, f) : 0, lens;
+    const nj_s4 *idx = data ? (const nj_s4 *)nj_array_data(data) : NULL;
+    nj_s8 base, limit = data ? (nj_s8)nj_array_length(data) : 0x7FFFFFFF;
+    nj_u4 k;
+
+    f = nj_field_lookup(vm, cn, "_nj_first", "I", 0);
+    base = f ? nj_iget(vm, ib, f) : 0;
+    f = nj_field_lookup(vm, cn, "_nj_lengths", "[I", 0);
+    lens = f ? nj_rget(vm, ib, f) : 0;
+    if (lens && nj_array_length(lens) > 0u) {
+        for (k = 0u; k < nj_array_length(lens); k++) {
+            nj_s4 len = ((const nj_s4 *)nj_array_data(lens))[k];
+
+            if (base < 0 || base >= limit || len < 0) {
+                return;
+            }
+            m3g_pick_run(s, idx, (nj_s8)len < limit - base ? len
+                                                           : (nj_s4)(limit - base),
+                         (nj_s4)base, 1, q);
+            base += len;
+        }
+        return;
+    }
+    f = nj_field_lookup(vm, cn, "_nj_ib_count", "I", 0);
+    if (idx && f && nj_iget(vm, ib, f) > 0) {
+        nj_s4 count = nj_iget(vm, ib, f);
+
+        if (base >= 0 && base < limit) {
+            m3g_pick_run(s, idx, (nj_s8)count < limit - base
+                                 ? count : (nj_s4)(limit - base), (nj_s4)base, 0, q);
+        }
+        return;
+    }
+    if (base >= 0 && base < limit) {
+        m3g_pick_run(s, NULL, s->pos.n, (nj_s4)base, 1, q);
+    }
+}
+
+static void m3g_pick_mesh(nj_vm *vm, nj_ref mesh, const char *kind,
+                          const float *model, m3g_pick *q)
+{
+    nj_ref vb = nj_rget(vm, mesh, m3g_fof(vm, NJ_C_MESH, "_nj_vb",
+                                          "L" NJ_C_VBUF ";"));
+    nj_ref ibs = nj_rget(vm, mesh, m3g_fof(vm, NJ_C_MESH, "_nj_ibs",
+                                           "[L" NJ_C_IBUF ";"));
+    nj_ref subs = nj_rget(vm, mesh, m3g_fof(vm, NJ_C_MESH, "_nj_subs",
+                                            "L" NJ_C_VECTOR ";"));
+    float *own = NULL, *pose = NULL, *pose_nrm = NULL;
+    nj_ref tb;
+    m3g_shape s;
+    nj_s4 k, n;
+
+    memset(&s, 0, sizeof(s));
+    if (!vb || !m3g_is_a(vm, vb, NJ_C_VBUF) || !m3g_ray_into(model, q, &s) ||
+        !m3g_view_of(vm, nj_rget(vm, vb, m3g_fof(vm, NJ_C_VBUF, "_nj_positions",
+                     "L" NJ_C_VARR ";")), &s.pos) || s.pos.comp < 3) {
+        return;
+    }
+    if (!m3g_view_of(vm, nj_rget(vm, vb, m3g_fof(vm, NJ_C_VBUF, "_nj_normals",
+                     "L" NJ_C_VARR ";")), &s.nrm) || s.nrm.comp < 3) {
+        s.nrm.v = NULL;
+    }
+    if (!m3g_view_of(vm, nj_rget(vm, vb, m3g_fof(vm, NJ_C_VBUF, "_nj_tex0",
+                     "L" NJ_C_VARR ";")), &s.tex)) {
+        s.tex.v = NULL;
+    }
+    m3g_vbuf_frame(vm, vb, &s.scale, s.bias);
+    s.tscale = bits2f(nj_iget(vm, vb, m3g_fof(vm, NJ_C_VBUF, "_nj_texScale", "F")));
+    tb = nj_rget(vm, vb, m3g_fof(vm, NJ_C_VBUF, "_nj_texBias", "[F"));
+    if (tb && nj_array_length(tb) >= 2u) {
+        memcpy(s.tbias, nj_array_data(tb), sizeof(s.tbias));
+    }
+    if (strcmp(kind, NJ_C_SKIN) == 0) {
+        (void)m3g_skin_pose(vm, mesh, &pose, &pose_nrm, &s.posed);
+    } else if (strcmp(kind, NJ_C_MORPH) == 0) {
+        own = pose = m3g_morph_pose(vm, mesh, &pose_nrm, &s.posed);
+    }
+    s.pose = pose;
+    s.pose_nrm = pose_nrm;
+    s.node = mesh;
+    n = get_submesh_count(vm, mesh);
+    for (k = 0; k < n; k++) {
+        nj_ref ib = !ibs ? nj_rget(vm, mesh, m3g_fof(vm, NJ_C_MESH, "_nj_ib",
+                                                     "L" NJ_C_IBUF ";"))
+                  : (nj_u4)k < nj_array_length(ibs) ? nj_array_get_ref(ibs, (nj_u4)k)
+                                                    : 0;
+        nj_ref app = subs ? m3g_vec_at(vm, subs, k) : 0, pm, tex;
+        nj_s4 cull = 160, winding = 168;
+
+        if (!ib || !app) {
+            continue;
+        }
+        pm = nj_rget(vm, app, m3g_fof(vm, NJ_C_APPEAR, "_nj_pm", "L" NJ_C_POLY ";"));
+        if (pm) {
+            cull = nj_iget(vm, pm, m3g_fof(vm, NJ_C_POLY, "_nj_culling", "I"));
+            winding = nj_iget(vm, pm, m3g_fof(vm, NJ_C_POLY, "_nj_winding", "I"));
+        }
+        s.front = cull == 162 || (cull == 161) == (winding == 169);
+        s.back = cull == 162 || !s.front;
+        tex = nj_rget(vm, app, m3g_fof(vm, NJ_C_APPEAR, "_nj_tex0",
+                                       "L" NJ_C_TEX2D ";"));
+        s.tmat = tex ? mat_of(vm, tex, NJ_C_XABLE, "_nj_m") : NULL;
+        s.part = k;
+        m3g_pick_part(vm, ib, &s, q);
+    }
+    if (own) {
+        nj_host_free(vm, own);
+    }
+}
+
+static void m3g_pick_walk(nj_vm *vm, nj_ref node, const float *parent,
+                          m3g_pick *q, int depth)
+{
+    const char *kind = m3g_kind(node);
+    float model[NJ_MF];
+    const float *own;
+
+    if (!kind || depth > 32 ||
+        nj_iget(vm, node, m3g_fof(vm, NJ_C_NODE, "_nj_pick", "Z")) == 2) {
+        return;
+    }
+    memcpy(model, parent, sizeof(model));
+    own = depth ? mat_of(vm, node, NJ_C_XABLE, "_nj_m") : NULL;
+    if (own) {
+        mat_mul(parent, own, model);
+    }
+    if (strcmp(kind, NJ_C_GROUP) == 0 || strcmp(kind, NJ_C_WORLD) == 0) {
+        nj_ref kids = nj_rget(vm, node, m3g_fof(vm, NJ_C_GROUP, "_nj_kids",
+                                                "L" NJ_C_VECTOR ";"));
+        nj_s4 i, n = m3g_vec_size(vm, kids);
+
+        for (i = 0; i < n; i++) {
+            nj_ref child = m3g_vec_at(vm, kids, i);
+
+            if (child) {
+                m3g_pick_walk(vm, child, model, q, depth + 1);
+            }
+        }
+    } else if ((strcmp(kind, NJ_C_MESH) == 0 || strcmp(kind, NJ_C_MORPH) == 0 ||
+                strcmp(kind, NJ_C_SKIN) == 0) &&
+               (q->scope & ~nj_iget(vm, node, m3g_fof(vm, NJ_C_NODE, "_nj_scope",
+                                                      "I")))) {
+        m3g_pick_mesh(vm, node, kind, model, q);
+    }
+}
+
+static nj_status m3g_pick_group(nj_vm *vm, nj_ref group, m3g_pick *q, nj_ref out,
+                                nj_value *ret)
+{
+    float unit[NJ_MF], ray[6];
+    nj_ref a;
+
+    mat_identity(unit);
+    q->dist = 3.0e38f;
+    q->node = 0;
+    m3g_pick_walk(vm, group, unit, q, 0);
+    ret->i = q->node != 0;
+    if (q->node && out) {
+        memcpy(ray, q->from, sizeof(q->from));
+        memcpy(ray + 3, q->dir, sizeof(q->dir));
+        nj_rput(vm, out, m3g_fof(vm, NJ_C_RAY, "_nj_xnode", "L" NJ_C_NODE ";"),
+                q->node);
+        nj_iput(vm, out, m3g_fof(vm, NJ_C_RAY, "_nj_dist", "F"), f2bits(q->dist));
+        nj_iput(vm, out, m3g_fof(vm, NJ_C_RAY, "_nj_submesh", "I"), q->part);
+        a = nj_rget(vm, out, m3g_fof(vm, NJ_C_RAY, "_nj_ray", "[F"));
+        if (a && nj_array_length(a) >= 6u) {
+            memcpy(nj_array_data(a), ray, sizeof(ray));
+        }
+        a = nj_rget(vm, out, m3g_fof(vm, NJ_C_RAY, "_nj_tex", "[F"));
+        if (a && nj_array_length(a) >= 4u) {
+            memcpy(nj_array_data(a), q->tex, sizeof(q->tex));
+        }
+        a = nj_rget(vm, out, m3g_fof(vm, NJ_C_RAY, "_nj_norm", "[F"));
+        if (a && nj_array_length(a) >= 3u) {
+            memcpy(nj_array_data(a), q->nrm, sizeof(q->nrm));
+        }
+    }
+    return vm->exception ? NJ_ERR : NJ_OK;
+}
+
+static int m3g_unproject(const float *m, float x, float y, float z, float *out)
+{
+    double a[4][5], best;
+    int r, c, k, at;
+
+    for (r = 0; r < 4; r++) {
+        for (c = 0; c < 4; c++) {
+            a[r][c] = m[r * 4 + c];
+        }
+    }
+    a[0][4] = x;
+    a[1][4] = y;
+    a[2][4] = z;
+    a[3][4] = 1.0;
+    for (c = 0; c < 4; c++) {
+        at = c;
+        best = fabs(a[c][c]);
+        for (r = c + 1; r < 4; r++) {
+            if (fabs(a[r][c]) > best) {
+                best = fabs(a[r][c]);
+                at = r;
+            }
+        }
+        if (!(best > 0.0)) {
+            return 0;
+        }
+        for (k = c; at != c && k < 5; k++) {
+            double t = a[c][k];
+
+            a[c][k] = a[at][k];
+            a[at][k] = t;
+        }
+        for (r = 0; r < 4; r++) {
+            double t = a[r][c] / a[c][c];
+
+            for (k = c; r != c && k < 5; k++) {
+                a[r][k] -= t * a[c][k];
+            }
+        }
+    }
+    best = a[3][4] / a[3][3];
+    if (best == 0.0 || !isfinite(1.0 / best)) {
+        return 0;
+    }
+    for (r = 0; r < 3; r++) {
+        out[r] = (float)(a[r][4] / a[r][r] / best);
+    }
+    return 1;
+}
+
 NJFN(m3g_group_pick_vec)
 {
-    ret->i = 0;
-    return NJ_OK;
+    m3g_pick q;
+    nj_s4 k;
+
+    memset(&q, 0, sizeof(q));
+    q.scope = NJ_ARG_INT(args, 0);
+    for (k = 0; k < 3; k++) {
+        q.from[k] = NJ_ARG_FLOAT(args, 1 + k);
+        q.dir[k] = NJ_ARG_FLOAT(args, 4 + k);
+    }
+    if (q.dir[0] == 0.0f && q.dir[1] == 0.0f && q.dir[2] == 0.0f) {
+        NJ_THROW(vm, "java/lang/IllegalArgumentException", "the ray has no direction");
+    }
+    return m3g_pick_group(vm, NJ_THIS(args), &q, NJ_ARG_REF(args, 7), ret);
 }
 NJFN(m3g_group_pick_cam)
 {
-    ret->i = 0;
-    return NJ_OK;
+    nj_ref cam = NJ_ARG_REF(args, 3);
+    float x = 2.0f * NJ_ARG_FLOAT(args, 1) - 1.0f;
+    float y = 1.0f - 2.0f * NJ_ARG_FLOAT(args, 2);
+    float proj[NJ_MF], to[NJ_MF], end[2][3];
+    m3g_pick q;
+    nj_s4 k;
+
+    if (!cam) {
+        NJ_THROW(vm, "java/lang/NullPointerException", "camera is null");
+    }
+    if (!m3g_path_xform(vm, cam, NJ_THIS(args), to)) {
+        NJ_THROW(vm, "java/lang/IllegalStateException",
+                 "the camera and the group are not in the same scene");
+    }
+    if (!cam_proj_fill(vm, cam, proj)) {
+        mat_identity(proj);
+    }
+    if (!m3g_unproject(proj, x, y, -1.0f, end[0]) ||
+        !m3g_unproject(proj, x, y, 1.0f, end[1])) {
+        NJ_THROW(vm, "java/lang/ArithmeticException",
+                 "the projection cannot be inverted");
+    }
+    memset(&q, 0, sizeof(q));
+    q.scope = NJ_ARG_INT(args, 0);
+    for (k = 0; k < 3; k++) {
+        const float *r = to + k * 4;
+
+        q.from[k] = r[0] * end[0][0] + r[1] * end[0][1] + r[2] * end[0][2] + r[3];
+        q.dir[k] = r[0] * end[1][0] + r[1] * end[1][1] + r[2] * end[1][2] + r[3] -
+                   q.from[k];
+    }
+    return m3g_pick_group(vm, NJ_THIS(args), &q, NJ_ARG_REF(args, 4), ret);
 }
 
 const nj_builtin_class nj_lib_m3g_classes[] = {

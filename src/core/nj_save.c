@@ -2680,6 +2680,7 @@ static int nj_load_blob(nj_vm *vm, const nj_u1 *blob, nj_size buffer_len,
      * Do this only after the final failure exit; an early refusal must keep
      * the old ownership so an unfinished Java buffer is not published. The
      * host screen itself is not in the snapshot. */
+    vm->m3g_deep_tracks = 1u;
     vm->app_painted = 0u;
     vm->app_painted_frame = 0u;
     vm->fresh_paint = 0u;

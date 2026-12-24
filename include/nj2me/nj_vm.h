@@ -1123,6 +1123,17 @@ typedef struct nj_m3g_fields {
     nj_u1 *owned_data;   /* scan_objects copy; freed with the scan result */
     nj_u4 data_len;      /* how many of them there are */
     nj_u1 decoded;
+#define NJ_M3G_NODE_GENERAL 1u
+#define NJ_M3G_NODE_HIDDEN  2u
+#define NJ_M3G_NODE_ALPHA   4u
+#define NJ_M3G_NODE_NOPICK  8u
+#define NJ_M3G_NODE_SCOPE   16u
+    nj_u1 node_flags;
+    nj_u1 node_alpha;
+    float node_general[16];
+    nj_u1 node_align[2];
+    nj_u4 node_align_ref[2];
+    nj_u4 node_scope;
 } nj_m3g_fields;
 
 typedef struct nj_m3g_object {

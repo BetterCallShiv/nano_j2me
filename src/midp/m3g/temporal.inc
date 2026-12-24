@@ -221,7 +221,7 @@ static int m3g_temporal_mesh(m3g_jr *r) {
       p[10] >= -1.f || p[11] >= 0 || r->sw.depth_near != 0 ||
       r->sw.depth_far != 1 || !r->sw.dwrite || !r->sw.dtest ||
       (r->sw.blend != 64 && r->sw.blend != 68) || r->sw.depth_units ||
-      r->sw.depth_factor) {
+      r->sw.depth_factor || r->sw.env) {
     if (m3g_temporal_trace())
       TEMPORAL_TRACE(
               "FSR2 mesh clear=%d p14=%g p5=%g p10=%g p11=%g depth=%g,%g "

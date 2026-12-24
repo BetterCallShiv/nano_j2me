@@ -1128,7 +1128,7 @@ static int jr_draw_accel(m3g_jr *r)
     const nj_port *port = r->vm->port;
     nj_gfx_triangles_fn draw;
     void *ud;
-    if (!port) return 0;
+    if (!port || r->sw.env) return 0;
     draw = r->hd_scale ? port->gfx_hd_triangles : port->gfx_triangles;
     ud = r->hd_scale ? port->gfx_hd_triangles_ud : port->gfx_triangles_ud;
     if (!draw || !r->sw.surf ||

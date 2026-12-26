@@ -95,6 +95,7 @@
 #define F_IMG_H    NJ_F_IMG_HEIGHT
 #define F_IMG_PX   NJ_F_IMG_PIXELS
 #define F_IMG_MUT  NJ_F_IMG_MUTABLE
+#define F_IMG_2BPP NJ_F_IMG_2BPP
 
 #define F_G_TGT    NJ_F_G_TARGET
 #define F_G_TX     NJ_F_G_TX
@@ -337,7 +338,8 @@ static const nj_builtin_field image_fields[] = {
     FLD(F_IMG_W,    D_INT,    0),
     FLD(F_IMG_H,    D_INT,    0),
     FLD(F_IMG_PX,   D_INTARR, 0),
-    FLD(F_IMG_MUT,  D_BOOL,   0)
+    FLD(F_IMG_MUT,  D_BOOL,   0),
+    FLD(F_IMG_2BPP, D_BOOL,   0)
 };
 
 static const nj_builtin_method image_methods[] = {
@@ -355,7 +357,9 @@ static const nj_builtin_method image_methods[] = {
     M("getHeight", "()I",  0),
     M("isMutable", "()Z",  0),
     M("getGraphics", "()L" NJ_C_GRAPHICS ";", 0),
-    M("getRGB", "([IIIIIII)V", 0)
+    M("getRGB", "([IIIIIII)V", 0),
+    M("createImageFromBitmap", "([BII)L" NJ_C_IMAGE ";",
+      NJ_ACC_STATIC | NJ_ACC_PUBLIC)
 };
 
 /* ---- Font ---- */
@@ -505,6 +509,27 @@ static const nj_builtin_method graphics_methods[] = {
     M("drawPixels",        "([B[BIIIIIIII)V", NJ_ACC_PUBLIC),
     M("getPixels",         "([B[BIIIIIII)V",  NJ_ACC_PUBLIC),
     M("getAlphaComponent", "()I",              NJ_ACC_PUBLIC),
+#if NJ_ENABLE_MASCOT
+    /* Vodafone V10 J3D: the Graphics side of Graphics3D.  The interface
+     * itself lives in the Mascot module; these methods create a short-lived
+     * Micro3D Graphics3D per call and never add state to Graphics. */
+    M("drawCommandList",
+      "(Lcom/vodafone/v10/graphics/j3d/Texture;IILcom/vodafone/v10/graphics/j3d/FigureLayout;Lcom/vodafone/v10/graphics/j3d/Effect3D;[I)V",
+      NJ_ACC_PUBLIC),
+    M("drawCommandList",
+      "([Lcom/vodafone/v10/graphics/j3d/Texture;IILcom/vodafone/v10/graphics/j3d/FigureLayout;Lcom/vodafone/v10/graphics/j3d/Effect3D;[I)V",
+      NJ_ACC_PUBLIC),
+    M("drawFigure",
+      "(Lcom/vodafone/v10/graphics/j3d/Figure;IILcom/vodafone/v10/graphics/j3d/FigureLayout;Lcom/vodafone/v10/graphics/j3d/Effect3D;)V",
+      NJ_ACC_PUBLIC),
+    M("flush", "()V", NJ_ACC_PUBLIC),
+    M("renderFigure",
+      "(Lcom/vodafone/v10/graphics/j3d/Figure;IILcom/vodafone/v10/graphics/j3d/FigureLayout;Lcom/vodafone/v10/graphics/j3d/Effect3D;)V",
+      NJ_ACC_PUBLIC),
+    M("renderPrimitives",
+      "(Lcom/vodafone/v10/graphics/j3d/Texture;IILcom/vodafone/v10/graphics/j3d/FigureLayout;Lcom/vodafone/v10/graphics/j3d/Effect3D;II[I[I[I[I)V",
+      NJ_ACC_PUBLIC),
+#endif
 };
 
 /* ---- Displayable / Canvas ---- */
@@ -1277,6 +1302,12 @@ static const nj_builtin_method itemstatelistener_methods[] = {
 
 #define NJ_LCDUI_N(a) (nj_u2)(sizeof(a) / sizeof((a)[0]))
 
+#if NJ_ENABLE_MASCOT
+#define NJ_GRAPHICS_SUPER "com/vodafone/v10/graphics/j3d/Graphics3D"
+#else
+#define NJ_GRAPHICS_SUPER "java/lang/Object"
+#endif
+
 const nj_builtin_class nj_lib_lcdui_classes[] = {
     { "javax/microedition/lcdui/Choice", NULL,
       NJ_ACC_PUBLIC | NJ_ACC_INTERFACE | NJ_ACC_ABSTRACT,
@@ -1293,7 +1324,7 @@ const nj_builtin_class nj_lib_lcdui_classes[] = {
     { NJ_C_CANVAS, NJ_C_DISPLAYABLE, NJ_ACC_PUBLIC | NJ_ACC_ABSTRACT,
       canvas_fields, NJ_LCDUI_N(canvas_fields),
       canvas_methods, NJ_LCDUI_N(canvas_methods) },
-    { NJ_C_GRAPHICS, "java/lang/Object", NJ_ACC_PUBLIC,
+    { NJ_C_GRAPHICS, NJ_GRAPHICS_SUPER, NJ_ACC_PUBLIC,
       graphics_fields, NJ_LCDUI_N(graphics_fields),
       graphics_methods, NJ_LCDUI_N(graphics_methods) },
     { NJ_C_IMAGE, "java/lang/Object", NJ_ACC_PUBLIC,
@@ -1379,6 +1410,8 @@ const nj_native_entry nj_lib_lcdui_table[] = {
     { NJ_C_IMAGE, "isMutable", "()Z", img_isMutable },
     { NJ_C_IMAGE, "getGraphics", "()L" NJ_C_GRAPHICS ";", img_getGraphics },
     { NJ_C_IMAGE, "getRGB", "([IIIIIII)V", img_getRGB },
+    { NJ_C_IMAGE, "createImageFromBitmap", "([BII)L" NJ_C_IMAGE ";",
+      img_createImageFromBitmap },
 
     { NJ_C_FONT, "<init>", "()V", no_public_constructor },
     { NJ_C_FONT, "getFont", "(I)L" NJ_C_FONT ";", font_getFontStatic1 },

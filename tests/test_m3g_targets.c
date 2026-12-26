@@ -2,6 +2,7 @@
  * ARGB8888 is the reference for opaque fragments; blended RGB565 fragments
  * use an already quantized destination, then quantize the reference result. */
 #include "nj2me/nj.h"
+#include "nj2me/nj_port_headless.h"
 #include "nj2me/nj_gfx.h"
 #include "nj_internal.h"
 #include "nj_midp.h"
@@ -140,7 +141,7 @@ static void guards(target *t)
         for (i = W * t->surface.bpp; i < t->surface.stride; i++)
             CHECK(((nj_u1 *)t->surface.pixels)[y * t->surface.stride + i] == 0xa5);
 }
-static void compare(target *t, target *ref)
+static void compare_target(target *t, target *ref, int rounded_ramp)
 {
     int x, y;
     unsigned bad = 0;
@@ -152,6 +153,16 @@ static void compare(target *t, target *ref)
             else if (t->surface.format == NJ_PIXFMT_RGB888)
                 want |= 0xff000000u;
             if (got != want) {
+                /* The optional Q16 colour ramp can straddle a rounding tie.
+                 * Permit at most one stored channel step against the exact
+                 * nearest sampler, including after RGB565 quantisation. */
+                if (rounded_ramp && (got >> 24) == (want >> 24)) {
+                    int packed = t->surface.format == NJ_PIXFMT_RGB565;
+                    int rb = packed ? 9 : 1, g = packed ? 5 : 1;
+                    if (abs((int)((got >> 16) & 255u) - (int)((want >> 16) & 255u)) <= rb &&
+                        abs((int)((got >> 8) & 255u) - (int)((want >> 8) & 255u)) <= g &&
+                        abs((int)(got & 255u) - (int)(want & 255u)) <= rb) continue;
+                }
                 if (!bad)
                     fprintf(stderr, "pixel %d,%d got=%08x want=%08x\n", x, y, got, want);
                 ++bad;
@@ -171,6 +182,10 @@ static void compare(target *t, target *ref)
     }
     guards(t);
     guards(ref);
+}
+static void compare(target *t, target *ref)
+{
+    compare_target(t, ref, 0);
 }
 static void viewport(target *t, int x, int y, int w, int h)
 {
@@ -427,10 +442,11 @@ static void gouraud_textures(int format)
         ((nj_s2 *)nj_array_data(c->positions))[11] = -6;
     }
     for (int mode = 0; mode < 3; ++mode) {
+        int approximate = NJ_M3G_FAST_PATHS && NJ_M3G_FAST_TEXTURES && mode == 2;
         for (int i = 0; i < 2; ++i) {
             target *c = both[i];
             nj_value a[2];
-            a[0].i = 208; a[1].i = mode == 2 ? 209 : 208;
+            a[0].i = 208; a[1].i = mode == 2 && !(i && approximate) ? 209 : 208;
             call(c, c->tex, C("Texture2D"), "setFiltering", "(II)V", a);
             a[0].i = mode == 1 ? 241 : 240; a[1].i = 240;
             call(c, c->tex, C("Texture2D"), "setWrapping", "(II)V", a);
@@ -438,10 +454,72 @@ static void gouraud_textures(int format)
             clear(c);
             render(c);
         }
-        compare(&t, &r);
+        compare_target(&t, &r, approximate);
         CHECK(memcmp(depth(&t), depth(&r), W * H * sizeof(nj_s4)) == 0);
         CHECK(pixel(&t, 30, 160) == background && depth(&t)[160 * W + 30] != 0);
         CHECK(pixel(&t, 160, 160) != background);
+    }
+    destroy(&t);
+    destroy(&r);
+}
+
+/* Exercise a depth-disabled bind on the padded RGB565 surface. At full
+ * quality the ARGB path is an independent oracle. Reduced sampling may
+ * move a nearest-neighbour seam by one pixel, never a triangle edge. */
+static void clamped_no_depth(void)
+{
+    target t, r;
+    nj_u4 background = replica(pack(0xff355b83u));
+    init(&t, NJ_PIXFMT_RGB565);
+    init(&r, NJ_PIXFMT_ARGB8888);
+    for (int i = 0; i < 2; ++i) {
+        target *c = i ? &r : &t;
+        nj_value a[3];
+        call(c, c->g3d, C("Graphics3D"), "releaseTarget", "()V", NULL);
+        a[0].r = c->g; a[1].i = a[2].i = 0;
+        call(c, c->g3d, C("Graphics3D"), "bindTarget", "(Ljava/lang/Object;ZI)V", a);
+        a[0].i = a[1].i = 240;
+        call(c, c->tex, C("Texture2D"), "setWrapping", "(II)V", a);
+        integer(c, c->tex, C("Texture2D"), "setBlending", "(I)V", 228);
+        integer(c, c->cm, C("CompositingMode"), "setBlending", "(I)V", 64);
+        viewport(c, 3, 5, W - 7, H - 9);
+    }
+    for (int mode = 0; mode < 4; ++mode) {
+        t.port.m3g_half_resolution = mode >= 2;
+        for (int i = 0; i < 2; ++i) {
+            target *c = i ? &r : &t;
+            nj_value a;
+            a.f = mode == 2 ? 0.75f : 0.f;
+            call(c, c->cm, C("CompositingMode"), "setAlphaThreshold", "(F)V", &a);
+            texture(c, mode == 1 ? 0x00ff0000u : 0xffff0000u, 0x75348159u);
+            clear(c);
+            fill(c, background);
+            render(c);
+        }
+        const nj_s4 *z = depth(&t);
+        int changed = 0;
+        if (mode < 3) compare(&t, &r);
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                CHECK(z[y * W + x] == 0);
+                if (mode == 3) {
+                    nj_u4 v = pixel(&t, x, y);
+                    nj_u4 full = replica(pack(pixel(&r, x, y)));
+                    if (v != full) {
+                        ++changed;
+                        CHECK(x > 0 && full != background && v == 0xffff0000u);
+                        CHECK(v == replica(pack(pixel(&r, x - 1, y))));
+                    }
+                }
+            }
+        }
+        CHECK(changed <= H);
+#if NJ_M3G_FAST_PATHS
+        if (mode == 3) CHECK(changed > 0);
+#endif
+        CHECK(pixel(&t, 60, 160) == (mode == 1 ? background : 0xffff0000u));
+        CHECK((pixel(&t, 180, 160) == background) == (mode == 2));
+        guards(&t);
     }
     destroy(&t);
     destroy(&r);
@@ -533,6 +611,49 @@ static void cases(int format)
         CHECK((depth(&t)[160 * W + 60] != 0) == (mode & 1));
         CHECK((depth(&t)[160 * W + 180] != 0) == (mode == 1));
     }
+    /* A horizontal span can reuse one texture row only while both
+     * perspective accumulators are invariant. Tilt the same quad across
+     * X for the second draw, and compare both with the ARGB renderer. */
+    if (format == NJ_PIXFMT_RGB565) {
+        static const nj_u1 rgba[16] = {255,0,0,255, 0,255,0,255,
+                                       0,0,255,255, 255,255,0,255};
+        target *both[2] = {&t, &r};
+        for (int i = 0; i < 2; ++i) {
+            target *c = both[i];
+            nj_value a[4];
+            nj_ref img = nj_root(c->vm, nj_object_new(c->vm, C("Image2D")));
+            nj_ref data = nj_root(c->vm, nj_array_new(c->vm, "B", sizeof(rgba)));
+            CHECK(img && data);
+            nj_root(c->vm, c->image);
+            memcpy(nj_array_data(data), rgba, sizeof(rgba));
+            a[0].i = 100; a[1].i = a[2].i = 2; a[3].r = data;
+            CHECK(nj_call_special(c->vm, img, C("Image2D"), "<init>", "(III[B)V", a, NULL) == NJ_OK);
+            a[0].r = img;
+            call(c, c->tex, C("Texture2D"), "setImage", "(L" C("Image2D") ";)V", a);
+        }
+        for (int tilt = 0; tilt < 2; ++tilt) {
+            for (int i = 0; i < 2; ++i) {
+                target *c = both[i];
+                geometry(c, -4, 4);
+                if (tilt) {
+                    nj_s2 *p = (nj_s2 *)nj_array_data(c->positions);
+                    p[5] = p[11] = -6;
+                }
+                fill(c, background);
+                clear(c);
+                render(c);
+            }
+            compare(&t, &r);
+            CHECK(pixel(&t, 60, 80) != pixel(&t, 60, 240));
+            CHECK(memcmp(depth(&t), depth(&r), W * H * sizeof(nj_s4)) == 0);
+        }
+        for (int i = 0; i < 2; ++i) {
+            target *c = both[i];
+            nj_value a;
+            a.r = c->image;
+            call(c, c->tex, C("Texture2D"), "setImage", "(L" C("Image2D") ";)V", &a);
+        }
+    }
     /* Flat nearest spans also handle tint, replace/decal, mixed wrap axes,
      * alpha rejection, destination alpha and all compositing modes. Use one
      * triangle over a quantized destination so RGB565 rounding is independent
@@ -557,6 +678,67 @@ static void cases(int format)
             call(c, c->cm, C("CompositingMode"), "setAlphaThreshold", "(F)V", a);
             clear(c);
             render(c);
+        }
+        compare(&t, &r);
+        CHECK(memcmp(depth(&t), depth(&r), W * H * sizeof(nj_s4)) == 0);
+    }
+    /* Flat RGB565 MODULATE with both axes repeating and depth test/write
+     * enabled has its own fast loop. One texture column is opaque and the
+     * other translucent so the branch also covers alpha blending. */
+    if (format == NJ_PIXFMT_RGB565) {
+        target *both[2] = {&t, &r};
+        int i;
+        for (i = 0; i < 2; i++) {
+            target *c = both[i];
+            nj_value a[2];
+            fill(c, background);
+            geometry(c, -4, 3);
+            texture(c, 0xffc15329u, 0x75c15329u);
+            integer(c, c->vb, C("VertexBuffer"), "setDefaultColor", "(I)V", 0xff7f9bcd);
+            integer(c, c->tex, C("Texture2D"), "setBlending", "(I)V", 227);
+            integer(c, c->cm, C("CompositingMode"), "setBlending", "(I)V", 64);
+            integer(c, c->cm, C("CompositingMode"), "setAlphaWriteEnable", "(Z)V", 1);
+            integer(c, c->cm, C("CompositingMode"), "setDepthTestEnable", "(Z)V", 1);
+            integer(c, c->cm, C("CompositingMode"), "setDepthWriteEnable", "(Z)V", 1);
+            a[0].i = 241;
+            a[1].i = 241;
+            call(c, c->tex, C("Texture2D"), "setWrapping", "(II)V", a);
+            a[0].f = 0.f;
+            call(c, c->cm, C("CompositingMode"), "setAlphaThreshold", "(F)V", a);
+            clear(c);
+            render(c);
+        }
+        compare(&t, &r);
+        CHECK(memcmp(depth(&t), depth(&r), W * H * sizeof(nj_s4)) == 0);
+        /* A farther opaque quad must be depth-rejected wherever the front
+         * triangle wrote depth, without changing its colour or depth. */
+        {
+            nj_u1 *colour = malloc((size_t)t.surface.stride * H);
+            nj_s4 *zdepth = malloc((size_t)W * H * sizeof(*zdepth));
+            int y, x, kept = 0;
+            CHECK(colour && zdepth);
+            memcpy(colour, t.surface.pixels, (size_t)t.surface.stride * H);
+            memcpy(zdepth, depth(&t), (size_t)W * H * sizeof(*zdepth));
+            for (i = 0; i < 2; i++) {
+                target *c = both[i];
+                texture(c, 0xff00ff00u, 0xffff0000u);
+                geometry(c, -6, 4);
+                render(c);
+            }
+            for (y = 0; y < H; y++)
+                for (x = 0; x < W; x++) {
+                    const nj_s4 *z = depth(&t);
+                    if (zdepth[y * W + x] == 0) continue;
+                    CHECK(z[y * W + x] == zdepth[y * W + x]);
+                    CHECK(memcmp((nj_u1 *)t.surface.pixels + y * t.surface.stride +
+                                     x * t.surface.bpp,
+                                 colour + y * t.surface.stride + x * t.surface.bpp,
+                                 (size_t)t.surface.bpp) == 0);
+                    ++kept;
+                }
+            CHECK(kept > 0);
+            free(colour);
+            free(zdepth);
         }
         compare(&t, &r);
         CHECK(memcmp(depth(&t), depth(&r), W * H * sizeof(nj_s4)) == 0);
@@ -701,6 +883,7 @@ static void cases(int format)
 int main(int argc, char **argv)
 {
     CHECK(argc <= 2);
+    clamped_no_depth();
     if (argc == 2) { capture = fopen(argv[1], "wb"); CHECK(capture); }
     cases(NJ_PIXFMT_RGB565);
     cases(NJ_PIXFMT_RGB888);

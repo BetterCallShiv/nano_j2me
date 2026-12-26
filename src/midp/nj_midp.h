@@ -74,6 +74,8 @@
 #define NJ_F_IMG_HEIGHT  "imgHeight"   /* I  */
 #define NJ_F_IMG_PIXELS  "imgPixels"   /* [I */
 #define NJ_F_IMG_MUTABLE "imgMutable"  /* Z  - created via createImage(w,h) */
+/* Runtime-only marker for Siemens 2bpp transparent bitmaps. */
+#define NJ_F_IMG_2BPP    "_siemens2bpp" /* Z */
 
 /* Graphics */
 #define NJ_F_G_TARGET    "gTarget"     /* Image or null => the display buffer */
@@ -237,6 +239,10 @@ static inline void nj_midp_gfx_init_ex(nj_vm *vm, nj_gfx *g, nj_surface *surface
 
 static inline void nj_midp_gfx_init(nj_vm *vm, nj_gfx *g, nj_surface *surface)
 {
+    /* A screen blit outside the GameCanvas row copy can change any pixel. */
+    if (vm && surface == &vm->screen && (vm->app_painted & 2u)) {
+        vm->game_present.state = NJ_GAME_PRESENT_FULL;
+    }
     nj_midp_gfx_init_ex(vm, g, surface, 1);
 }
 
@@ -313,6 +319,14 @@ nj_ref nj_midp_image_graphics(nj_vm *vm, nj_ref image);
 
 /* 1 when `o` is a Canvas or a subclass of it (GameCanvas included). */
 int nj_midp_is_canvas(nj_vm *vm, nj_ref o);
+
+/* Input and the frame runner must agree on when to resume implicit paints.
+ * At saturation even a previously observed 255-frame gap has expired. */
+static inline int nj_midp_recent_paint(const nj_vm *vm)
+{
+    return vm->app_painted && vm->app_paint_idle != 255u &&
+           vm->app_paint_idle <= vm->app_paint_period;
+}
 
 /* Request a repaint of the current Displayable on the next frame. */
 void nj_midp_repaint(nj_vm *vm);
@@ -593,6 +607,7 @@ nj_status nj_socket_late_init(nj_vm *vm);
  * nj_sensor_late_init() writes the interfaces' static final values, for the
  * same reason the rest of the package has one.
  */
+nj_status nj_sensor_open_url(nj_vm *vm, const char *url, nj_value *ret);
 void nj_sensor_frame(nj_vm *vm);
 void nj_sensor_shutdown(nj_vm *vm);
 nj_status nj_sensor_late_init(nj_vm *vm);
@@ -660,5 +675,29 @@ int nj_midp_gfx_triangle(nj_vm *vm, nj_ref g_obj,
  */
 int nj_midp_gfx_load(nj_vm *vm, nj_ref g_obj, nj_gfx *g, nj_surface *scratch);
 int nj_midp_gfx_load_nofont(nj_vm *vm, nj_ref g_obj, nj_gfx *g, nj_surface *scratch);
+
+/* Bypass the bridge only after it has resolved the original built-in
+ * native. Retain vm_invoke's stack checks and normal dispatch for cold
+ * bindings, subclasses, pending errors and replacements. */
+static inline int nj_midp_bound_native(nj_vm *vm, nj_ref obj, const nj_field *field,
+                                       nj_u2 slot, nj_native_fn fn)
+{
+    nj_thread *th = vm->cur;
+    if (!field || vm->exception || !th || th->nframes <= 0 ||
+        th->nframes >= NJ_MAX_FRAMES || !nj_heap_owns_object_fast(vm, obj) ||
+        obj->kind != NJ_OBJ_PLAIN || obj->cls != field->owner ||
+        obj->cls->state != NJ_CLASS_READY || slot >= obj->cls->method_count)
+        return 0;
+    const nj_method *m = obj->cls->methods + slot;
+    return !m->code && m->native == fn &&
+           th->stack_end - th->frames[th->nframes - 1].sp >=
+               m->max_locals + m->max_stack + 8;
+}
+
+/* Read built-in Vectors directly. Subclasses retain virtual dispatch. */
+nj_status nj_midp_vector_size(nj_vm *vm, nj_ref v, nj_value *out);
+/* False asks the caller to dispatch elementAt, possibly running Java. */
+int nj_midp_vector_try_at(nj_vm *vm, nj_ref v, nj_s4 index, nj_ref *out);
+nj_status nj_midp_vector_at(nj_vm *vm, nj_ref v, nj_s4 index, nj_value *out);
 
 #endif /* NJ_MIDP_H */

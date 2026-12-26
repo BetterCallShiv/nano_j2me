@@ -12125,8 +12125,8 @@ static void collect_lights_walk(nj_vm *vm, nj_ref o, nj_ref *out, float *mats,
         if (*n < cap) {
             out[*n] = o;
             if (mats) { memcpy(mats + (*n) * 16u, model, sizeof(model)); }
+            (*n)++;
         }
-        (*n)++;
         return;
     }
     if (cn == NULL || (strcmp(cn, NJ_C_GROUP) != 0 &&

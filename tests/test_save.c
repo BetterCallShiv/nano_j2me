@@ -23,6 +23,7 @@
  * instead of at a MIDlet that printed the wrong number.
  */
 #include "nj2me/nj.h"
+#include "nj2me/nj_port_headless.h"
 #include "nj_internal.h"
 
 #include <stdio.h>
@@ -397,6 +398,111 @@ static void test_reordered_classes(const nj_port *port, const nj_u1 *jar,
         nj_vm_destroy(source);
         if (state) { fclose(state); }
     }
+}
+
+/* Model the pre-JSR 256 metadata tables without shipping a binary snapshot.
+ * Every VM links these builtins, even if the MIDlet never opens a sensor. */
+static void test_sensor_snapshots(const nj_port *port, const nj_u1 *jar, nj_u4 len)
+{
+    static const struct { const char *name; nj_u2 count; } old[] = {
+        { "javax/microedition/sensor/SensorInfo", 13 },
+        { "javax/microedition/sensor/SensorInfoImpl", 13 },
+        { "javax/microedition/sensor/ChannelInfo", 6 },
+        { "javax/microedition/sensor/ChannelInfoImpl", 6 },
+        { "javax/microedition/sensor/MeasurementRange", 5 }
+    };
+    const char *unit = "javax/microedition/sensor/Unit";
+    const char *sig = "(Ljava/lang/String;)Ljavax/microedition/sensor/Unit;";
+    int legacy;
+    for (legacy = 0; legacy < 2; legacy++) {
+        nj_vm *source = nj_vm_create(port, HEAP_BYTES);
+        nj_vm *target = nj_vm_create(port, HEAP_BYTES);
+        nj_app *a = NULL, *b = NULL;
+        nj_u1 *blob = NULL;
+        nj_size size = 0;
+        nj_value arg, result;
+        nj_ref head;
+        unsigned i;
+        CHECK(source && target, "sensor snapshot setup");
+        if (!source || !target) goto done;
+        CHECK(start_fixture(source, jar, len, &a), "sensor snapshot starts");
+        if (legacy) {
+            for (i = 0; i < sizeof(old) / sizeof(old[0]); i++) {
+                nj_class *c = nj_class_find(source, old[i].name);
+                CHECK(c && c->method_count > old[i].count, "sensor table grew");
+                if (!c || c->method_count <= old[i].count) goto done;
+                c->method_count = old[i].count;
+            }
+        } else {
+            arg.r = nj_string_new(source, "m/s^2");
+            CHECK(nj_call_static(source, unit, "getUnit", sig, &arg, &result) == NJ_OK
+                  && result.r == source->sensor_units, "create canonical Unit");
+        }
+        CHECK(nj_vm_save_mem(source, &blob, &size) == NJ_OK, "save sensor state");
+        b = nj_app_open(target, jar, len);
+        CHECK(b && nj_vm_load_mem(target, blob, size) == NJ_OK,
+              "sensor method additions preserve saved indices");
+        head = target->sensor_units;
+        if (legacy) {
+            CHECK(!head, "legacy state needs no unit cache");
+        } else {
+            (void)nj_gc_collect(target);
+            arg.r = nj_string_new(target, "m/s^2");
+            CHECK(head && nj_call_static(target, unit, "getUnit", sig, &arg,
+                                         &result) == NJ_OK && result.r == head,
+                  "Unit identity survives restore and GC");
+        }
+    done:
+        free(blob);
+        if (b) nj_app_close(target, b);
+        if (a) nj_app_close(source, a);
+        nj_vm_destroy(target);
+        nj_vm_destroy(source);
+    }
+}
+
+/* JSR 75 appended isOpen/totalSize/usedSize to FileConnection.  A snapshot
+ * written while the table had 29 methods must still load (the added methods
+ * sit at the end), but an unknown shorter table is not a legacy format. */
+static void test_fileconnection_snapshots(const nj_port *port, const nj_u1 *jar,
+                                          nj_u4 len)
+{
+    nj_vm *source = nj_vm_create(port, HEAP_BYTES);
+    nj_vm *target = nj_vm_create(port, HEAP_BYTES);
+    nj_app *a = NULL, *b = NULL;
+    nj_u1 *blob = NULL;
+    nj_size size = 0;
+    nj_class *fc;
+    int legacy;
+
+    CHECK(source && target, "FileConnection snapshot setup");
+    if (!source || !target) goto done;
+    CHECK(start_fixture(source, jar, len, &a), "FileConnection snapshot starts");
+    fc = nj_class_find(source, "javax/microedition/io/file/FileConnection");
+    CHECK(fc && fc->method_count == 32, "FileConnection has the appended methods");
+    if (!fc || fc->method_count != 32) goto done;
+
+    for (legacy = 1; legacy >= 0; legacy--) {
+        fc->method_count = legacy ? 29 : 28;
+        CHECK(nj_vm_save_mem(source, &blob, &size) == NJ_OK,
+              "FileConnection legacy snapshot saves");
+        b = nj_app_open(target, jar, len);
+        if (legacy) {
+            CHECK(b && nj_vm_load_mem(target, blob, size) == NJ_OK,
+                  "29-method FileConnection snapshot loads into the 32-method VM");
+        } else {
+            CHECK(b && nj_vm_load_mem(target, blob, size) != NJ_OK,
+                  "an unknown FileConnection method count is refused");
+        }
+        if (b) { nj_app_close(target, b); b = NULL; }
+        free(blob); blob = NULL; size = 0;
+    }
+done:
+    free(blob);
+    if (b) nj_app_close(target, b);
+    if (a) nj_app_close(source, a);
+    nj_vm_destroy(target);
+    nj_vm_destroy(source);
 }
 
 /* A desktop caller can select a heap larger than the embedded default.
@@ -2059,6 +2165,8 @@ after_vm_b:
     }
 
     test_reordered_classes(&port, jar, jar_len);
+    test_sensor_snapshots(&port, jar, jar_len);
+    test_fileconnection_snapshots(&port, jar, jar_len);
     test_large_heap(&port, jar, jar_len);
     test_restored_media(&port, jar, jar_len);
 #if NJ_ENABLE_MEDIA && NJ_ENABLE_AMR

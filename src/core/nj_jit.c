@@ -42,16 +42,9 @@
 #define JIT_CELL_HEAT_MASK 0x3fffu
 
 #define JIT_COUNTERS(X) \
-    X(executed_blocks) X(bytecodes) X(method_map_evictions) X(queries) \
+    X(executed_blocks) X(linked_blocks) X(bytecodes) X(method_map_evictions) X(queries) \
     X(code_hits) X(cold_skips) X(negative_hits) X(probe_only_skips) \
     X(budget_skips) X(stack_skips) X(faults)
-
-typedef struct nj_jit_entry {
-    const nj_method *method;
-    nj_u4 pc;
-    void *code;
-    nj_jit_block block;
-} nj_jit_entry;
 
 typedef struct nj_jit_method {
     const nj_method *method;
@@ -67,6 +60,11 @@ struct nj_jit {
     nj_jit_stats stats;
     nj_jit_mode mode;
     nj_u4 allocation_backoff;
+    /* Hot-path cache: consecutive probes almost always stay in one method, so
+     * the map lookup collapses to a pointer compare. Invalidated whenever the
+     * arena moves a method's cells. */
+    const nj_method *cur_method;
+    nj_u2 *cur_map;
     /* Conservative per-method PC filters used only under allocation pressure.
      * Colliding methods/PCs admit extra probes; they must never hide live code. */
     nj_u4 code_methods[JIT_METHOD_BUCKETS];
@@ -85,11 +83,6 @@ struct nj_jit {
     nj_u1 code_next[JIT_CODE_SETS];
     /* Refusals must survive map recycling and tickets without a map cell. */
     nj_u1 code_refused[NJ_JIT_CACHE_ENTRIES];
-    /* Hot-path cache: consecutive probes almost always stay in one method, so
-     * the map lookup collapses to a pointer compare. Invalidated whenever the
-     * arena moves a method's cells. */
-    const nj_method *cur_method;
-    nj_u2 *cur_map;
     nj_u4 arena_used;
     nj_u4 usage_tick;
     void *backend_scratch;
@@ -122,7 +115,11 @@ static void jit_probe_full_update(struct nj_jit *jit)
 
 /* The cache, scheduling and code-memory lifecycle are shared by backends. */
 #if NJ_JIT_HOST_RV32
-#  define NJ_JIT_COMPILE nj_rv32_compile
+#  if NJ_JIT_RV32_CHAIN_ACTIVE
+#    define NJ_JIT_COMPILE nj_rv32_compile_chain
+#  else
+#    define NJ_JIT_COMPILE nj_rv32_compile
+#  endif
 #  define NJ_JIT_ANALYZE nj_rv32_analyze
 #  define NJ_JIT_ENGINE_NAME "riscv32-baseline"
 #elif NJ_JIT_HOST_ARM64
@@ -296,7 +293,12 @@ static void jit_method_remove(struct nj_jit *jit, const nj_jit_entry *remove)
     unsigned bucket = jit_method_bucket(remove->method), i;
     nj_u4 mask = 0;
     for (i = 0; i < NJ_JIT_CACHE_ENTRIES; ++i) {
-        const nj_jit_entry *e = &jit->entries[i];
+        nj_jit_entry *e = &jit->entries[i];
+#if NJ_JIT_RV32_CHAIN_ACTIVE
+        /* This scan precedes both free/reuse and a zero-progress refusal.
+         * No native block is running and published code stays immutable. */
+        if (e->link == remove) e->link = NULL;
+#endif
         if (e != remove && e->code && !jit->code_refused[i] &&
             jit_method_bucket(e->method) == bucket)
             mask |= (nj_u4)1u << (e->pc & 31u);
@@ -479,9 +481,17 @@ static nj_jit_entry *jit_entry_find(struct nj_jit *jit, const nj_method *m,
     return NULL;
 }
 
+/* The compiler and decoder use a full block descriptor on the C stack.
+ * Keep those frames off the much more frequent cached execution path. */
+#if defined(__GNUC__) || defined(__clang__)
+#  define NJ_JIT_COLD_CALL __attribute__((noinline))
+#else
+#  define NJ_JIT_COLD_CALL
+#endif
+
 /* Compile the site named by `cell` (or reuse its code) and mark the cell. */
-static nj_jit_entry *jit_compile(struct nj_jit *jit, nj_u2 *cell,
-                                 const nj_method *m, nj_u4 pc)
+static NJ_JIT_COLD_CALL nj_jit_entry *jit_compile(struct nj_jit *jit, nj_u2 *cell,
+                                                 const nj_method *m, nj_u4 pc)
 {
     nj_u1 *bytes = jit->compile_buf;
     nj_jit_block block;
@@ -725,23 +735,39 @@ nj_u4 nj_jit_method_probe_mask(nj_vm *vm, const nj_method *m)
 #endif
 }
 
-int nj_jit_probe(nj_vm *vm, const nj_frame *fr, nj_u4 pc, nj_value *sp,
-                 nj_u4 budget, nj_jit_ticket *ticket)
-{
 #if NJ_JIT_HOST_SUPPORTED
-    struct nj_jit *jit = vm ? vm->jit : NULL;
-    const nj_method *m;
-    nj_u2 *cell, v;
-    nj_u2 *map;
-    if (!jit || vm->engine != &jit->base || !ticket || !fr || !fr->m ||
-        !fr->m->code || pc >= fr->m->code_len || !budget) return 0;
-#if NJ_ENABLE_DEBUG
-    if (vm->trace) return 0;
-#endif
-    JIT_DETAIL(jit, queries);
-    ticket->entry = NULL;
-    ticket->cell = NULL;
-    m = fr->m;
+/* Return -1 for a stale map cell, 0 for a guard/refusal, 1 for a ticket.
+ * The map can outlive the code that once occupied this slot. */
+static inline int jit_probe_hit(struct nj_jit *jit, const nj_frame *fr, nj_u4 pc,
+                                nj_value *sp, nj_u4 budget, nj_jit_ticket *ticket,
+                                nj_u2 *cell)
+{
+    nj_u2 v = *cell;
+    nj_jit_entry *e = &jit->entries[v & JIT_CELL_SLOT_MASK];
+    if (!e->code || e->method != fr->m || e->pc != pc) return -1;
+    if (jit->code_refused[v & JIT_CELL_SLOT_MASK]) {
+        *cell = JIT_CELL_REFUSED;
+        JIT_DETAIL(jit, negative_hits);
+        return 0;
+    }
+    JIT_DETAIL(jit, code_hits);
+    if (jit->mode == NJ_JIT_MODE_PROBE_ONLY) {
+        JIT_DETAIL(jit, probe_only_skips);
+        return 0;
+    }
+    if (!jit_guard(jit, &e->block, fr, sp, budget)) return 0;
+    ticket->entry = e;
+    ticket->cell = cell;
+    return 1;
+}
+
+static NJ_JIT_COLD_CALL int jit_probe_slow(struct nj_jit *jit, const nj_frame *fr,
+                                            nj_u4 pc, nj_value *sp, nj_u4 budget,
+                                            nj_jit_ticket *ticket)
+{
+    nj_vm *vm = jit->vm;
+    const nj_method *m = fr->m;
+    nj_u2 *map, *cell, v;
     if (jit->mode == NJ_JIT_MODE_EXECUTE && jit->allocation_backoff) {
         nj_u4 slot;
         nj_jit_entry *e;
@@ -773,23 +799,8 @@ int nj_jit_probe(nj_vm *vm, const nj_frame *fr, nj_u4 pc, nj_value *sp,
         }
     }
     if ((v & JIT_CELL_COMPILED) != 0u) {
-        nj_jit_entry *e = &jit->entries[v & JIT_CELL_SLOT_MASK];
-        if (e->code && e->method == m && e->pc == pc) {
-            if (jit->code_refused[v & JIT_CELL_SLOT_MASK]) {
-                *cell = JIT_CELL_REFUSED;
-                JIT_DETAIL(jit, negative_hits);
-                return 0;
-            }
-            JIT_DETAIL(jit, code_hits);
-            if (jit->mode == NJ_JIT_MODE_PROBE_ONLY) {
-                JIT_DETAIL(jit, probe_only_skips);
-                return 0;
-            }
-            if (!jit_guard(jit, &e->block, fr, sp, budget)) return 0;
-            ticket->entry = e;
-            ticket->cell = cell;
-            return 1;
-        }
+        int hit = jit_probe_hit(jit, fr, pc, sp, budget, ticket, cell);
+        if (hit >= 0) return hit;
         /* The code entry was evicted and its slot reused: this site is cold
          * again, so the stale cell is cleared before the heat path. */
         *cell = 0u;
@@ -864,32 +875,87 @@ int nj_jit_probe(nj_vm *vm, const nj_frame *fr, nj_u4 pc, nj_value *sp,
     *cell = JIT_CELL_READY;
     ticket->cell = cell;
     return 1;
+}
+#endif
+
+int nj_jit_probe(nj_vm *vm, const nj_frame *fr, nj_u4 pc, nj_value *sp,
+                 nj_u4 budget, nj_jit_ticket *ticket)
+{
+#if NJ_JIT_HOST_SUPPORTED
+    struct nj_jit *jit = vm ? vm->jit : NULL;
+    const nj_method *m;
+    if (!jit || vm->engine != &jit->base || !ticket || !fr || !fr->m ||
+        !fr->m->code || pc >= fr->m->code_len || !budget) return 0;
+#if NJ_ENABLE_DEBUG
+    if (vm->trace) return 0;
+#endif
+    JIT_DETAIL(jit, queries);
+    ticket->entry = NULL;
+    ticket->cell = NULL;
+    m = fr->m;
+    /* Reuse the live map itself. No second cache to invalidate on a
+     * compaction or eviction. Backoff must still consume every probe. */
+    if (m == jit->cur_method && jit->cur_map && !jit->allocation_backoff) {
+        nj_u2 *cell = &jit->cur_map[pc];
+        nj_u2 v = *cell;
+        if (v == JIT_CELL_REFUSED) {
+            JIT_DETAIL(jit, negative_hits);
+            return 0;
+        }
+        if (v & JIT_CELL_COMPILED) {
+            int hit = jit_probe_hit(jit, fr, pc, sp, budget, ticket, cell);
+            if (hit >= 0) return hit;
+        }
+    }
+    return jit_probe_slow(jit, fr, pc, sp, budget, ticket);
 #else
     (void)vm; (void)fr; (void)pc; (void)sp; (void)budget; (void)ticket;
     return 0;
 #endif
 }
 
-nj_u4 nj_jit_execute(nj_vm *vm, nj_frame *fr, nj_u4 *pc, nj_value **sp,
-                     nj_u4 budget, const nj_jit_ticket *ticket)
+static nj_u4 jit_execute(nj_vm *vm, nj_frame *fr, nj_u4 *pc, nj_value **sp,
+                         nj_u4 budget, const nj_jit_ticket *ticket, int chain)
 {
+    (void)chain;
 #if NJ_JIT_HOST_SUPPORTED
     struct nj_jit *jit = vm->jit;
     nj_jit_entry *e = ticket->entry;
+#if NJ_JIT_RV32_CHAIN_ACTIVE
+    nj_jit_chain_fn fn;
+#else
     nj_jit_fn fn;
+#endif
     nj_value *incoming;
-    nj_u4 r;
+    nj_u4 r, prefix = 0;
     typedef char pointer_size_check[sizeof(fn) == sizeof(void *) ? 1 : -1];
     (void)sizeof(pointer_size_check);
-    /* A ticket is used immediately, after SAVE and without intervening Java
-     * execution. Hot entries already passed the stack/budget guards. */
+    /* A ticket is used immediately, without intervening Java execution.
+     * For a compiled entry pc/sp are supplied by the caller and may be
+     * newer than the saved frame. Only the compile path requires SAVE. */
     if (!e) {
         e = jit_compile(jit, ticket->cell, fr->m, *pc);
         if (!e || !jit_guard(jit, &e->block, fr, *sp, budget)) return 0;
     }
     memcpy(&fn, &e->code, sizeof(fn));
     incoming = *sp;
+#if NJ_JIT_RV32_CHAIN_ACTIVE
+    if (chain && e->link) {
+        nj_jit_chain ctx = {e, incoming, budget, 0u, fr->stack, fr->stack_limit};
+        r = fn(incoming, fr->locals, budget, &ctx);
+        e = ctx.entry;
+        incoming = ctx.sp;
+        prefix = budget - ctx.budget;
+        budget = ctx.budget;
+        JIT_COUNT(jit, linked_blocks, ctx.hops);
+        JIT_COUNT(jit, executed_blocks, ctx.hops);
+        JIT_COUNT(jit, bytecodes, prefix);
+    } else {
+        r = fn(incoming, fr->locals, budget, NULL);
+    }
+#else
     r = fn(incoming, fr->locals, budget);
+#endif
     JIT_COUNT(jit, executed_blocks, 1u);
 #if NJ_JIT_STATS && NJ_JIT_DETAILED_STATS
     {
@@ -919,9 +985,11 @@ nj_u4 nj_jit_execute(nj_vm *vm, nj_frame *fr, nj_u4 *pc, nj_value **sp,
         if (completed == 0u) {
             jit->code_refused[e - jit->entries] = 1;
             jit_method_remove(jit, e);
-            if (ticket->cell) *ticket->cell = JIT_CELL_REFUSED;
+            /* A linked successor has no ticket. Its code_refused bit also
+             * rejects it when its map cell is next probed or reconstructed. */
+            if (!prefix && ticket->cell) *ticket->cell = JIT_CELL_REFUSED;
         }
-        return completed;
+        return prefix + completed;
     }
     {
         nj_u4 which = r & NJ_JIT_EXIT_INDEX_MASK;
@@ -931,18 +999,42 @@ nj_u4 nj_jit_execute(nj_vm *vm, nj_frame *fr, nj_u4 *pc, nj_value **sp,
             /* Malformed block: let the interpreter re-enter at the entry. */
             *pc = e->pc;
             *sp = incoming;
-            return 0u;
+            return prefix;
         }
         *pc = (nj_u4)((nj_s4)e->pc + e->block.exits[which].pc_off);
         *sp = incoming + e->block.exits[which].sp_delta;
         JIT_COUNT(jit, bytecodes, completed);
-        return completed;
+#if NJ_JIT_RV32_CHAIN_ACTIVE
+        /* Connect only an observed exit to already published code. A miss
+         * goes back through normal heat, budget and allocation policy. */
+        if (chain && e->block.link_exit == which + 1u && !e->link) {
+            nj_u4 slot;
+            nj_u4 target = nj_jit_follow_goto(e->method, *pc);
+            nj_jit_entry *next = jit_entry_find(jit, e->method, target, &slot);
+            if (next && !jit->code_refused[slot]) e->link = next;
+        }
+#endif
+        return prefix + completed;
     }
 #else
     (void)vm; (void)fr; (void)pc; (void)sp; (void)budget; (void)ticket;
     return 0;
 #endif
 }
+
+nj_u4 nj_jit_execute(nj_vm *vm, nj_frame *fr, nj_u4 *pc, nj_value **sp,
+                     nj_u4 budget, const nj_jit_ticket *ticket)
+{
+    return jit_execute(vm, fr, pc, sp, budget, ticket, 0);
+}
+
+#if NJ_JIT_RV32_CHAIN_ACTIVE
+nj_u4 nj_jit_execute_chain(nj_vm *vm, nj_frame *fr, nj_u4 *pc, nj_value **sp,
+                           nj_u4 budget, const nj_jit_ticket *ticket)
+{
+    return jit_execute(vm, fr, pc, sp, budget, ticket, 1);
+}
+#endif
 
 nj_u4 nj_jit_try_block(nj_vm *vm, nj_frame *fr, nj_u4 *pc,
                        nj_value **sp, nj_u4 budget)

@@ -44,8 +44,9 @@
  * WHAT IS NOT IMPLEMENTED
  * ---------------------------------------------------------------------------
  * No streaming protocols (http:// and rtsp:// raise MediaException rather than
- * pretending), no MPEG audio, no MP4, no AMR wideband, no video, no audio
- * capture, and no custom controls beyond ToneControl and VolumeControl.
+ * pretending; resource:// reads a JAR entry), no MPEG audio, no MP4, no AMR
+ * wideband, no video, no audio capture, and no custom controls beyond
+ * ToneControl and VolumeControl.
  * Realize/prefetch are state transitions with real work behind them (the WAV is
  * parsed at realize) rather than no-ops, because a game that checks getState()
  * must see the truth.
@@ -156,6 +157,9 @@ static nj_av_mem *av_mem_new(nj_vm *vm)
  * supports rate as well.
  */
 #define NJ_C_TEMPOIMPL "javax/microedition/media/control/TempoImpl"
+#define NJ_C_STOPTIME  "javax/microedition/media/control/StopTimeControl"
+/* StopTimeControl.RESET is Long.MAX_VALUE. */
+#define NJ_MEDIA_STOP_RESET ((nj_s8)0x7FFFFFFFFFFFFFFFLL)
 
 /* Player fields.  Everything the C side needs, on the object. */
 #define F_P_STATE    "pState"      /* I */
@@ -163,6 +167,7 @@ static nj_av_mem *av_mem_new(nj_vm *vm)
 #define F_P_TYPE     "pType"       /* Ljava/lang/String; declared/known MIME */
 #define F_P_DURATION "pDuration"   /* J microseconds */
 #define F_P_TIME     "pMediaTime"  /* J microseconds */
+#define F_P_STOP     "pStopTime"   /* J microseconds, or NJ_MEDIA_STOP_RESET */
 #define F_P_LOOP     "pLoopCount"  /* I */
 #define F_P_VOLUME   "pVolume"     /* I 0..100 */
 #define F_P_MUTED    "pMuted"      /* Z */
@@ -2710,6 +2715,75 @@ int nj_media_video_overlay(nj_vm *vm)
 }
 #endif /* NJ_ENABLE_VIDEO */
 
+/*
+ * Bring pMediaTime up to date from whichever clock owns this Player.  Done
+ * here so getMediaTime(), StopTimeControl and the frame pump all read the same
+ * position.
+ */
+static void media_update_time(nj_vm *vm, nj_ref self)
+{
+    if (r_z(vm, self, F_P_PLAT)) {
+        void *mh = midi_handle(vm, self);
+        if (mh != NULL && vm->port && vm->port->midi_time) {
+            w_j(vm, self, F_P_TIME,
+                (nj_s8)vm->port->midi_time(vm->port->ud, mh) * 1000LL);
+        }
+    }
+    if (vm->pcm_owner == self && r_i(vm, self, F_P_KIND) == 1) {
+        nj_s4 rate = r_i(vm, self, F_P_RATE);
+        if (rate > 0) {
+            w_j(vm, self, F_P_TIME,
+                (nj_s8)media_played(vm, self, NULL) * 1000000LL / rate);
+        }
+    }
+}
+
+static void media_stop_player(nj_vm *vm, nj_ref self)
+{
+    if (r_i(vm, self, F_P_STATE) == 400) {
+        if (r_z(vm, self, F_P_PLAT)) {
+            /* Stop, not close: the handle stays so start() can play it again,
+             * which is what a game that pauses its music does. */
+            void *mh = midi_handle(vm, self);
+            if (mh != NULL && vm->port && vm->port->midi_stop) {
+                vm->port->midi_stop(vm->port->ud, mh);
+            }
+            w_z(vm, self, F_P_OPEN, 0);
+        } else if (r_i(vm, self, F_P_KIND) == 0) {
+            if (vm->port && vm->port->tone_stop) {
+                vm->port->tone_stop(vm->port->ud);
+            }
+        } else if (r_i(vm, self, F_P_KIND) == 2) {
+#if NJ_ENABLE_VIDEO
+            video_audio_stop(vm, self);
+#endif
+        } else if (r_z(vm, self, F_P_OPEN) || vm->pcm_owner == self) {
+            /* media_dev_close() moves the position back to what was heard
+             * before it throws the device queue away; doing it here too would
+             * subtract the queue twice. */
+            media_dev_release(vm, self);
+        }
+        media_unregister(vm, self);
+        w_i(vm, self, F_P_STATE, 300);
+        fire(vm, self, "stopped");
+    }
+}
+
+/* Enforce a pending StopTimeControl; called by the pump and after a change of
+ * playback position or stop time. */
+static void media_check_stop(nj_vm *vm, nj_ref self)
+{
+    nj_s8 stop = r_j(vm, self, F_P_STOP);
+
+    if (stop == NJ_MEDIA_STOP_RESET || r_i(vm, self, F_P_STATE) != 400) {
+        return;
+    }
+    media_update_time(vm, self);
+    if (r_j(vm, self, F_P_TIME) >= stop) {
+        media_stop_player(vm, self);
+    }
+}
+
 void nj_media_frame(nj_vm *vm)
 {
     nj_ref v;
@@ -2722,17 +2796,23 @@ void nj_media_frame(nj_vm *vm)
     n = vec_size(vm, v);
     for (i = n - 1; i >= 0; i--) {
         nj_ref p = vec_at(vm, v, i);
+
+        if (!p) {
+            continue;
+        }
+        media_check_stop(vm, p);
+        if (r_i(vm, p, F_P_STATE) != 400) {
+            continue;
+        }
 #if NJ_ENABLE_VIDEO
         if (r_i(vm, p, F_P_KIND) == 2) {
             media_video_step(vm, p);
+            media_check_stop(vm, p);
             continue;
         }
 #endif
         int room = 1 << 20;      /* a port with no pcm_free takes everything */
 
-        if (!p) {
-            continue;
-        }
         /*
          * A Player the PORT is playing is not topped up - the synthesizer has
          * its own clock and its own buffer - so it is only asked whether it
@@ -2788,6 +2868,10 @@ void nj_media_frame(nj_vm *vm)
             }
         }
         (void)pcm_push(vm, p, room);
+        media_check_stop(vm, p);
+        if (r_i(vm, p, F_P_STATE) != 400) {
+            continue;
+        }
         if (r_i(vm, p, F_P_PUSHED) >= r_i(vm, p, F_P_FRAMES)) {
             nj_s4 want = r_i(vm, p, F_P_LOOP);
             nj_s4 done = r_i(vm, p, F_P_LOOPDONE) + 1;
@@ -3177,6 +3261,7 @@ static nj_ref player_new(nj_vm *vm, int kind)
     w_i(vm, p, F_P_VOLUME, 100);
     w_j(vm, p, F_P_DURATION, -1);
     w_j(vm, p, F_P_TIME, 0);
+    w_j(vm, p, F_P_STOP, NJ_MEDIA_STOP_RESET);
     lst = nj_object_new(vm, "java/util/Vector");
     if (lst) {
         w_r(vm, p, F_P_LISTEN, "Ljava/util/Vector;", lst);
@@ -4023,6 +4108,87 @@ NJFN(media_createPlayer_stream)
     return NJ_OK;
 }
 
+/*
+ * resource:// sounds like a network protocol but is a JAR entry in this
+ * runtime: the application bytes are already loaded, and the reference
+ * implementations route it through the same stream path as a resource
+ * InputStream.  Let media_createPlayer_stream() sniff the MIME type, matching
+ * Connector.openInputStream() + createPlayer(stream, null) in the J2ME-Loader
+ * reference.
+ *
+ * The leading slashes after the scheme are optional.  A missing or empty
+ * entry is the same failure Connector.openInputStream() reports, so callers
+ * that branch on IOException see ConnectionNotFoundException instead of a
+ * silent Player.
+ */
+static nj_status media_createPlayer_resource(nj_vm *vm, nj_thread *th,
+                                              nj_ref url, nj_value *ret)
+{
+    char u[512];
+    int need = nj_string_to_utf8(url, u, (int)sizeof u);
+    const char *path;
+    nj_app *app = (nj_app *)vm->loader_ud;
+    void *data;
+    nj_u4 len = 0u;
+    nj_u4 mark;
+    nj_ref bytes;
+    nj_ref in;
+    nj_value a[1];
+    nj_value sargs[2];
+    nj_status rc;
+
+    if (need <= 0 || (size_t)need >= sizeof u) {
+        return nj_throw(vm, "javax/microedition/io/ConnectionNotFoundException",
+                        u[0] ? u : "resource:");
+    }
+    path = u + 9;                       /* strlen("resource:") */
+    while (*path == '/') {
+        path++;
+    }
+    if (app == NULL || *path == '\0') {
+        return nj_throw(vm, "javax/microedition/io/ConnectionNotFoundException",
+                        u);
+    }
+    data = nj_app_resource(vm, app, path, &len);
+    if (data == NULL || len == 0u) {
+        if (data != NULL) {
+            nj_host_free(vm, data);
+        }
+        return nj_throw(vm, "javax/microedition/io/ConnectionNotFoundException",
+                        u);
+    }
+
+    mark = nj_root_mark(vm);
+    bytes = nj_byte_array_new(vm, len);
+    if (!bytes) {
+        nj_host_free(vm, data);
+        nj_root_release(vm, mark);
+        return NJ_ERR;
+    }
+    memcpy(bytes->u.bytes, data, (size_t)len);
+    nj_host_free(vm, data);
+    bytes = nj_root(vm, bytes);
+
+    in = nj_object_new(vm, "java/io/ByteArrayInputStream");
+    if (!in) {
+        nj_root_release(vm, mark);
+        return NJ_ERR;
+    }
+    in = nj_root(vm, in);
+    a[0].r = bytes;
+    if (nj_call_special(vm, in, "java/io/ByteArrayInputStream", "<init>",
+                        "([B)V", a, NULL) != NJ_OK) {
+        nj_root_release(vm, mark);
+        return NJ_ERR;
+    }
+
+    sargs[0].r = in;
+    sargs[1].r = NULL;                  /* sniff the resource's type */
+    rc = media_createPlayer_stream(vm, th, sargs, ret);
+    nj_root_release(vm, mark);
+    return rc;
+}
+
 NJFN(media_createPlayer_url)
 {
     nj_ref url = NJ_ARG_REF(args, 0);
@@ -4035,6 +4201,12 @@ NJFN(media_createPlayer_url)
     }
     c = nj_string_chars(url);
     n = (int)nj_string_len(url);
+
+    if (n >= 9 && c[0] == 'r' && c[1] == 'e' && c[2] == 's' && c[3] == 'o'
+        && c[4] == 'u' && c[5] == 'r' && c[6] == 'c' && c[7] == 'e'
+        && c[8] == ':') {
+        return media_createPlayer_resource(vm, th, url, ret);
+    }
 
     /*
      * The standard Manager.TONE_DEVICE_LOCATOR is "device://tone".  The old
@@ -4166,21 +4338,30 @@ NJFN(media_supported_types)
 
 NJFN(media_supported_protocols)
 {
-    /* One element: "tone" - see media_supported_types() for the rooting. */
+    /* See media_supported_types() for the rooting.  resource:// is the JAR
+     * locator createPlayer(String) accepts; tone is the legacy/device locator. */
     nj_u4 mark = nj_root_mark(vm);
     nj_ref s = nj_string_new(vm, "tone");
+    nj_ref r;
     nj_ref a;
     if (!s) {
         nj_root_release(vm, mark);
         return NJ_ERR;
     }
     s = nj_root(vm, s);
-    a = nj_array_new(vm, "java/lang/String", 1u);
+    r = nj_string_new(vm, "resource");
+    if (!r) {
+        nj_root_release(vm, mark);
+        return NJ_ERR;
+    }
+    r = nj_root(vm, r);
+    a = nj_array_new(vm, "java/lang/String", 2u);
     if (!a) {
         nj_root_release(vm, mark);
         return NJ_ERR;
     }
     a->u.refs[0] = s;
+    a->u.refs[1] = r;
     nj_root_release(vm, mark);
     ret->r = a;
     return NJ_OK;
@@ -4438,6 +4619,7 @@ NJFN(player_start)
     }
     w_i(vm, self, F_P_STATE, 400);
     fire(vm, self, "started");
+    media_check_stop(vm, self);
     /* Level-3 diagnostics: record which Players the title actually started,
      * so a silent-audio probe can tell "never started" from "started but
      * produced no PCM".  kind: 0 tones, 1 MIDI/WAV, 2 movie; stream/platform
@@ -4452,35 +4634,7 @@ NJFN(player_start)
 
 NJFN(player_stop)
 {
-    nj_ref self = NJ_THIS(args);
-
-    if (r_i(vm, self, F_P_STATE) == 400) {
-        if (r_z(vm, self, F_P_PLAT)) {
-            /* Stop, not close: the handle stays so start() can play it again,
-             * which is what a game that pauses its music does. */
-            void *mh = midi_handle(vm, self);
-            if (mh != NULL && vm->port && vm->port->midi_stop) {
-                vm->port->midi_stop(vm->port->ud, mh);
-            }
-            w_z(vm, self, F_P_OPEN, 0);
-        } else if (r_i(vm, self, F_P_KIND) == 0) {
-            if (vm->port && vm->port->tone_stop) {
-                vm->port->tone_stop(vm->port->ud);
-            }
-        } else if (r_i(vm, self, F_P_KIND) == 2) {
-#if NJ_ENABLE_VIDEO
-            video_audio_stop(vm, self);
-#endif
-        } else if (r_z(vm, self, F_P_OPEN) || vm->pcm_owner == self) {
-            /* media_dev_close() moves the position back to what was heard
-             * before it throws the device queue away; doing it here too would
-             * subtract the queue twice. */
-            media_dev_release(vm, self);
-        }
-        media_unregister(vm, self);
-        w_i(vm, self, F_P_STATE, 300);
-        fire(vm, self, "stopped");
-    }
+    media_stop_player(vm, NJ_THIS(args));
     return NJ_OK;
 }
 
@@ -4627,6 +4781,14 @@ NJFN(player_getControl)
         }
     } else if (n == 13 && c[0] == 'V' && c[1] == 'o' && c[2] == 'l') {
         cls = NJ_C_VOLUME;
+    } else if (n == 15 && c[0] == 'S' && c[1] == 't' &&
+               c[2] == 'o' && c[3] == 'p' && c[4] == 'T' &&
+               c[5] == 'i' && c[6] == 'm' && c[7] == 'e') {
+        /*
+         * StopTimeControl is supported by every Player: it is a property of
+         * the playback clock rather than of a particular media type.
+         */
+        cls = NJ_C_STOPTIME;
     } else if (n == 12 && c[0] == 'V' && c[1] == 'i' && c[2] == 'd'
                && c[3] == 'e' && c[4] == 'o') {
         /*
@@ -4695,16 +4857,19 @@ NJFN(player_getControls)
 
     /*
      * The array holds exactly the controls this Player has: a tone Player has
-     * two, a streamed Player has VolumeControl and - only when the source is a
-     * MIDI song - MIDIControl.  Building it from getControl() keeps one answer
-     * for both entry points, and asking the length first keeps a NULL out of
-     * the array, which a game walking getControls() would dereference.
+     * Tone, Volume and StopTime; a streamed Player has Volume and StopTime,
+     * plus MIDIControl and TempoControl when the source is a MIDI song; a
+     * VideoControl is added for a movie.  Building it from getControl() keeps
+     * one answer for both entry points, and asking the length first keeps a
+     * NULL out of the array, which a game walking getControls() would
+     * dereference.
      */
     n = (r_i(vm, self, F_P_KIND) == 0) ? 2u
       : (r_z(vm, self, F_P_MIDIK) ? 3u : 1u);
     if (r_i(vm, self, F_P_KIND) == 2) {
         n++;                /* VolumeControl and VideoControl */
     }
+    n++;                    /* StopTimeControl */
     arr = nj_array_new(vm, "javax/microedition/media/Control", n);
     if (!arr) {
         return NJ_ERR;
@@ -4733,6 +4898,13 @@ NJFN(player_getControls)
                     a1, &r) == NJ_OK && r.r != NULL) {
             arr->u.refs[at++] = r.r;
         }
+    }
+    a1[0].r = nj_string_new(vm, "StopTimeControl");
+    r.r = NULL;
+    if (nj_call(vm, self, NJ_C_PLAYER, "getControl",
+                "(Ljava/lang/String;)Ljavax/microedition/media/Control;",
+                a1, &r) == NJ_OK && r.r != NULL) {
+        arr->u.refs[at++] = r.r;
     }
     if (r_z(vm, self, F_P_MIDIK)) {
         a1[0].r = nj_string_new(vm, "TempoControl");
@@ -4819,20 +4991,7 @@ NJFN(player_getMediaTime)
      * the runtime only knows what it is told.  So the position is read back
      * rather than counted, which is also what makes it survive a slow frame.
      */
-    if (r_z(vm, self, F_P_PLAT)) {
-        void *mh = midi_handle(vm, self);
-        if (mh != NULL && vm->port && vm->port->midi_time) {
-            w_j(vm, self, F_P_TIME,
-                (nj_s8)vm->port->midi_time(vm->port->ud, mh) * 1000LL);
-        }
-    }
-    if (vm->pcm_owner == self && r_i(vm, self, F_P_KIND) == 1) {
-        nj_s4 rate = r_i(vm, self, F_P_RATE);
-        if (rate > 0) {
-            w_j(vm, self, F_P_TIME,
-                (nj_s8)media_played(vm, self, NULL) * 1000000LL / rate);
-        }
-    }
+    media_update_time(vm, self);
     ret->j = r_j(vm, self, F_P_TIME);
     return NJ_OK;
 }
@@ -4954,6 +5113,7 @@ NJFN(player_setMediaTime)
         media_dev_close(vm, 0);
         (void)media_dev_claim(vm, self);
     }
+    media_check_stop(vm, self);
     ret->j = want;
     return NJ_OK;
 }
@@ -5021,6 +5181,32 @@ NJFN(vol_setLevel)
         }
     }
     ret->i = lvl;               /* VolumeControl.setLevel returns the level set */
+    return NJ_OK;
+}
+
+NJFN(stopt_getStopTime)
+{
+    nj_ref self = ctl_owner(vm, NJ_THIS(args));
+
+    ret->j = self ? r_j(vm, self, F_P_STOP) : NJ_MEDIA_STOP_RESET;
+    return NJ_OK;
+}
+
+NJFN(stopt_setStopTime)
+{
+    nj_ref self = ctl_owner(vm, NJ_THIS(args));
+    nj_s8 stop = NJ_ARG_LONG(args, 0);
+
+    if (!self) {
+        return nj_throw(vm, "java/lang/IllegalStateException",
+                        "the control has no Player");
+    }
+    if (stop < 0) {
+        return nj_throw(vm, "java/lang/IllegalArgumentException",
+                        "stop time must not be negative");
+    }
+    w_j(vm, self, F_P_STOP, stop);
+    media_check_stop(vm, self);
     return NJ_OK;
 }
 
@@ -5701,6 +5887,12 @@ nj_status nj_media_late_init(nj_vm *vm)
     }
     nj_media_const_str(vm, NJ_C_MANAGER, "TONE_DEVICE_LOCATOR",
                        "device://tone");
+    {
+        nj_field *f = nj_field_lookup(vm, NJ_C_STOPTIME, "RESET", "J", 1);
+        if (f) {
+            nj_field_write_long(vm, NULL, f, (nj_s8)0x7fffffffffffffffLL);
+        }
+    }
 
     /*
      * MIDIControl's two constants.  176 is the MIDI "control change" status
@@ -6093,6 +6285,11 @@ static const nj_builtin_field player_fields[] = {
     FLD(F_P_PLAT,     "Z", 0),
     FLD(F_P_MASTER,   "L" NJ_C_TIMEBASE ";", 0),
     FLD(F_P_LOOPDONE, "I", 0),
+    /*
+     * Appended after every pre-existing instance field: new fields belong at
+     * the end of the layout, so the offsets of saved older fields stay stable.
+     */
+    FLD(F_P_STOP,     "J", 0),
     /* MIDP state constants. */
     FLD("CLOSED",     "I", NJ_ACC_STATIC | NJ_ACC_FINAL),
     FLD("UNREALIZED", "I", NJ_ACC_STATIC | NJ_ACC_FINAL),
@@ -6224,6 +6421,18 @@ static const nj_builtin_method volume_methods[] = {
     M("isMuted",  "()Z", 0)
 };
 
+/* StopTimeControl: shared by every Player; RESET is initialized to
+ * Long.MAX_VALUE in nj_media_late_init(). */
+static const nj_builtin_field stopctl_fields[] = {
+    FLD(F_C_OWNER, "L" NJ_C_PLAYER ";", 0),
+    FLD("RESET", "J", NJ_ACC_STATIC | NJ_ACC_FINAL)
+};
+
+static const nj_builtin_method stopctl_methods[] = {
+    M("getStopTime", "()J", 0),
+    M("setStopTime", "(J)V", 0)
+};
+
 /*
  * MIDIControl.  getProgram is declared twice on purpose: JSR 135's reference
  * implementations disagree about whether it returns the program or {bank,
@@ -6314,7 +6523,7 @@ const nj_builtin_class nj_lib_media_classes[] = {
      * names Object so that a Player is still an Object - the super chain is
      * what nj_class_is_subclass_of walks.  Without this, the cast threw
      * ClassCastException and the MIDlet never got as far as its first note. */
-    { NJ_C_PLAYER, NJ_C_CONTROLLABLE, NJ_ACC_PUBLIC,
+    { NJ_C_PLAYER, "com/siemens/mp/media/Player", NJ_ACC_PUBLIC,
       player_fields,
       (nj_u2)(sizeof(player_fields) / sizeof(player_fields[0])),
       player_methods,
@@ -6330,12 +6539,13 @@ const nj_builtin_class nj_lib_media_classes[] = {
     /* Control is a marker interface, and it has to exist even though it
      * declares nothing: Player.getControl's descriptor names it, and a game
      * that assigns the result to a Control local resolves the class. */
-    { NJ_C_CONTROL, NULL, NJ_ACC_PUBLIC | NJ_ACC_INTERFACE | NJ_ACC_ABSTRACT,
+    { NJ_C_CONTROL, "java/lang/Object",
+      NJ_ACC_PUBLIC | NJ_ACC_INTERFACE | NJ_ACC_ABSTRACT,
       NULL, 0u, NULL, 0u },
     { NJ_C_TIMEBASE, NULL, NJ_ACC_PUBLIC | NJ_ACC_INTERFACE | NJ_ACC_ABSTRACT,
       NULL, 0u, timebase_methods,
       (nj_u2)(sizeof(timebase_methods) / sizeof(timebase_methods[0])) },
-    { NJ_C_CONTROLLABLE, "java/lang/Object",
+    { NJ_C_CONTROLLABLE, "com/siemens/mp/media/Controllable",
       NJ_ACC_PUBLIC | NJ_ACC_INTERFACE | NJ_ACC_ABSTRACT,
       NULL, 0u, controllable_methods,
       (nj_u2)(sizeof(controllable_methods) / sizeof(controllable_methods[0])) },
@@ -6343,10 +6553,15 @@ const nj_builtin_class nj_lib_media_classes[] = {
       tone_fields,
       (nj_u2)(sizeof(tone_fields) / sizeof(tone_fields[0])), toneseq_methods,
       (nj_u2)(sizeof(toneseq_methods) / sizeof(toneseq_methods[0])) },
-    { NJ_C_VOLUME, "java/lang/Object", NJ_ACC_PUBLIC,
+    { NJ_C_VOLUME, "com/siemens/mp/media/control/VolumeControl", NJ_ACC_PUBLIC,
       ctl_fields,
       (nj_u2)(sizeof(ctl_fields) / sizeof(ctl_fields[0])), volume_methods,
       (nj_u2)(sizeof(volume_methods) / sizeof(volume_methods[0])) },
+    { NJ_C_STOPTIME, NJ_C_CONTROL, NJ_ACC_PUBLIC,
+      stopctl_fields,
+      (nj_u2)(sizeof(stopctl_fields) / sizeof(stopctl_fields[0])),
+      stopctl_methods,
+      (nj_u2)(sizeof(stopctl_methods) / sizeof(stopctl_methods[0])) },
     { NJ_C_MIDICTL, "java/lang/Object", NJ_ACC_PUBLIC,
       midictl_fields,
       (nj_u2)(sizeof(midictl_fields) / sizeof(midictl_fields[0])), midictl_methods,
@@ -6428,6 +6643,8 @@ const nj_native_entry nj_lib_media_table[] = {
     { NJ_C_VOLUME, "getLevel", "()I", vol_getLevel },
     { NJ_C_VOLUME, "setMute",  "(Z)V", vol_setMute },
     { NJ_C_VOLUME, "isMuted",  "()Z", vol_isMuted },
+    { NJ_C_STOPTIME, "getStopTime", "()J", stopt_getStopTime },
+    { NJ_C_STOPTIME, "setStopTime", "(J)V", stopt_setStopTime },
     { NJ_C_VIDEOC, "initDisplayMode",
       "(ILjava/lang/Object;)Ljava/lang/Object;", videoctl_initDisplayMode },
     { NJ_C_VIDEOC, "setDisplaySize",       "(II)V", videoctl_setDisplaySize },

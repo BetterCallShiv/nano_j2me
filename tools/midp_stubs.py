@@ -197,6 +197,7 @@ CLASSES = {
             "public static Image createImage(String)",
             "public static Image createImage(java.io.InputStream)",
             "public static Image createRGBImage(int[], int, int, boolean)",
+            "public static Image createImageFromBitmap(byte[], int, int)",
             "public Graphics getGraphics()",
             "public int getWidth()", "public int getHeight()",
             "public boolean isMutable()",
@@ -521,6 +522,7 @@ CLASSES = {
     "javax/microedition/lcdui/game/GameCanvas": {
         "extends": "Canvas",
         "methods": [
+            "protected GameCanvas()",
             "protected GameCanvas(boolean)",
             "public Graphics getGraphics()",
             "protected void flushGraphics()",
@@ -875,6 +877,12 @@ CLASSES = {
         "methods": ["int setLevel(int)", "int getLevel()",
                     "void setMute(boolean)", "boolean isMuted()"],
     },
+    "javax/microedition/media/control/StopTimeControl": {
+        "interface": True,
+        "extends": "javax.microedition.media.Control",
+        "constants": {"RESET": "long:0x7fffffffffffffffL"},
+        "methods": ["long getStopTime()", "void setStopTime(long)"],
+    },
     # VideoControl: the runtime renders into the MIDlet's own Canvas
     # (USE_DIRECT_VIDEO); USE_GUI_PRIMITIVE is refused because there is no
     # host GUI toolkit to hand back a component.  The stub carries the
@@ -913,7 +921,7 @@ CLASSES = {
     },
     "javax/microedition/media/MediaException": {
         "extends": "Exception",
-        "methods": ["MediaException()", "MediaException(String)"],
+        "methods": ["public MediaException()", "public MediaException(String)"],
     },
     # The Nokia full-screen Canvas: GameCanvas's predecessor, and what almost
     # every pre-MIDP2 Series 40 game extends.  Without it the whole superclass
@@ -1133,6 +1141,7 @@ CLASSES = {
             "public boolean canWrite()",
             "public void create() throws java.io.IOException",
             "public void delete() throws java.io.IOException",
+            "public long directorySize(boolean) throws java.io.IOException",
             "public boolean exists()",
             "public long fileSize() throws java.io.IOException",
             "public String getName()",
@@ -1140,6 +1149,7 @@ CLASSES = {
             "public String getURL()",
             "public boolean isDirectory()",
             "public boolean isHidden()",
+            "public boolean isOpen()",
             "public long lastModified() throws java.io.IOException",
             # list() returns directory entries WITH A TRAILING SLASH and file
             # entries without one - that is how a game tells them apart, since
@@ -1157,7 +1167,9 @@ CLASSES = {
             "public void setHidden(boolean) throws java.io.IOException",
             "public void setReadable(boolean) throws java.io.IOException",
             "public void setWritable(boolean) throws java.io.IOException",
+            "public long totalSize()",
             "public void truncate(long) throws java.io.IOException",
+            "public long usedSize()",
         ],
     },
     "javax/microedition/media/PlayerListener": {
@@ -1201,7 +1213,7 @@ CLASSES = {
             "int getMaxBufferSize()", "boolean isAvailable()",
             "boolean isAvailabilityPushSupported()",
             "boolean isConditionPushSupported()",
-            "java.lang.String getProperty(java.lang.String)",
+            "java.lang.Object getProperty(java.lang.String)",
             "java.lang.String[] getPropertyNames()",
             "java.lang.String getDescription()",
         ],
@@ -1226,16 +1238,23 @@ CLASSES = {
         "interface": True,
         "constants": {"TYPE_DOUBLE": "1", "TYPE_INT": "2", "TYPE_OBJECT": "4"},
         "methods": [
-            "java.lang.String getName()", "int getDataType()", "float getScale()",
-            "java.lang.String getUnit()", "float getAccuracy()",
+            "java.lang.String getName()", "int getDataType()", "int getScale()",
+            "javax.microedition.sensor.Unit getUnit()", "float getAccuracy()",
             "javax.microedition.sensor.MeasurementRange[] getMeasurementRanges()",
+        ],
+    },
+    "javax/microedition/sensor/Unit": {
+        "methods": [
+            "private Unit()",
+            "public static javax.microedition.sensor.Unit getUnit(java.lang.String)",
+            "public java.lang.String toString()",
         ],
     },
     "javax/microedition/sensor/MeasurementRange": {
         "methods": [
-            "public MeasurementRange(float, float, float)",
-            "public float getSmallestValue()", "public float getLargestValue()",
-            "public float getResolution()",
+            "public MeasurementRange(double, double, double)",
+            "public double getSmallestValue()", "public double getLargestValue()",
+            "public double getResolution()",
         ],
     },
     "javax/microedition/sensor/Data": {
@@ -1353,7 +1372,7 @@ CLASSES = {
             "String getConnectionURL(int, boolean)",
             "RemoteDevice getHostDevice()",
             "int[] getAttributeIDs()",
-            "boolean populateRecord(int[])",
+            "boolean populateRecord(int[]) throws java.io.IOException",
             "void setAttributeValue(int, DataElement)",
             "void removeAttributeValue(int, boolean)",
         ],
@@ -1634,10 +1653,23 @@ CLASSES = {
             "public static void setListener(Object, com.nokia.mid.ui.gestures.GestureListener)",
         ],
     },
-    # ---- Siemens mobile extended APIs (round 163) -------------------------
+    # ---- Siemens mobile extended APIs --------------------------------------
+    "com/siemens/mp/misc/NativeMem": {
+        "methods": ["public NativeMem()"],
+    },
+    "com/siemens/mp/misc/Debug": {
+        "methods": [
+            "public Debug()",
+            "public static void breakpoint()",
+        ],
+    },
+    "com/siemens/mp/misc/StringConverter": {
+        "methods": ["public static byte[] Unicode2GSM(String)"],
+    },
     "com/siemens/mp/color_game/Layer": {
         "methods": [
             "public Layer(int, int)",
+            "public Layer(javax.microedition.lcdui.Image)",
             "protected Layer()",
             "public void setPosition(int, int)",
             "public void move(int, int)",
@@ -1669,26 +1701,412 @@ CLASSES = {
         "methods": [
             "public Sprite(javax.microedition.lcdui.Image)",
             "public Sprite(javax.microedition.lcdui.Image, int, int)",
+            "public Sprite(com.siemens.mp.color_game.Sprite)",
+            "public void setCollisionRectangle(int, int, int, int)",
+            "public boolean collidesWith(com.siemens.mp.color_game.Sprite, boolean)",
+            "public void setImage(javax.microedition.lcdui.Image, int, int)",
             "public void setFrame(int)",
             "public int getFrame()",
             "public int getRawFrameCount()",
             "public int getFrameSequenceLength()",
             "public void nextFrame()",
             "public void prevFrame()",
+            "public void paint(javax.microedition.lcdui.Graphics)",
+        ],
+    },
+    "com/siemens/mp/game/Vibrator": {
+        "methods": [
+            "public Vibrator()",
+            "public static void triggerVibrator(int)",
+            "public static void startVibrator()",
+            "public static void stopVibrator()",
+        ],
+    },
+    "com/siemens/mp/game/Sound": {
+        "methods": [
+            "public Sound()",
+            "public static void playTone(int, int)",
+        ],
+    },
+    "com/siemens/mp/game/Melody": {
+        "extends": "com.siemens.mp.misc.NativeMem",
+        "methods": [
+            "public Melody()",
+            "public Melody(byte[])",
+            "public void play()",
+            "public static void stop()",
+        ],
+    },
+    "com/siemens/mp/game/MelodyComposer": {
+        "constants": {
+            "MAX_NOTES": "32767",
+            "TONE_C0": "0", "TONE_CIS0": "1", "TONE_D0": "2",
+            "TONE_DIS0": "3", "TONE_E0": "4", "TONE_F0": "5",
+            "TONE_FIS0": "6", "TONE_G0": "7", "TONE_GIS0": "8",
+            "TONE_A0": "9", "TONE_AIS0": "10", "TONE_H0": "11",
+            "TONE_C1": "12", "TONE_CIS1": "13", "TONE_D1": "14",
+            "TONE_DIS1": "15", "TONE_E1": "16", "TONE_F1": "17",
+            "TONE_FIS1": "18", "TONE_G1": "19", "TONE_GIS1": "20",
+            "TONE_A1": "21", "TONE_AIS1": "22", "TONE_H1": "23",
+            "TONE_C2": "24", "TONE_CIS2": "25", "TONE_D2": "26",
+            "TONE_DIS2": "27", "TONE_E2": "28", "TONE_F2": "29",
+            "TONE_FIS2": "30", "TONE_G2": "31", "TONE_GIS2": "32",
+            "TONE_A2": "33", "TONE_AIS2": "34", "TONE_H2": "35",
+            "TONE_C3": "36", "TONE_CIS3": "37", "TONE_D3": "38",
+            "TONE_DIS3": "39", "TONE_E3": "40", "TONE_F3": "41",
+            "TONE_FIS3": "42", "TONE_G3": "43", "TONE_GIS3": "44",
+            "TONE_A3": "45", "TONE_AIS3": "46", "TONE_H3": "47",
+            "TONE_C4": "48", "TONE_CIS4": "49", "TONE_D4": "50",
+            "TONE_DIS4": "51", "TONE_E4": "52", "TONE_F4": "53",
+            "TONE_FIS4": "54", "TONE_G4": "55", "TONE_GIS4": "56",
+            "TONE_A4": "57", "TONE_PAUSE": "58", "NO_TONE": "59",
+            "TONE_STOP": "60", "TONE_REPEAT": "61", "TONE_REPEV": "62",
+            "TONE_REPON": "63", "TONE_MARK": "64",
+            "TONE_REPEAT_MARK": "65", "TONE_REPEV_MARK": "66",
+            "TONE_REPON_MARK": "67",
+            "TONELENGTH_1_1": "0", "TONELENGTH_1_2": "1",
+            "TONELENGTH_1_4": "2", "TONELENGTH_1_8": "3",
+            "TONELENGTH_1_16": "4", "TONELENGTH_1_32": "5",
+            "TONELENGTH_1_64": "6", "TONELENGTH_DOTTED_1_1": "7",
+            "TONELENGTH_DOTTED_1_2": "8",
+            "TONELENGTH_DOTTED_1_4": "9",
+            "TONELENGTH_DOTTED_1_8": "10",
+            "TONELENGTH_DOTTED_1_16": "11",
+            "TONELENGTH_DOTTED_1_32": "12",
+            "TONELENGTH_DOTTED_1_64": "13",
+            "BPM": "60",
+        },
+        "fields": [
+            ("song", "Lcom/siemens/mp/game/Melody;"),
+            ("bpm", "I"),
+            ("len", "I"),
+        ],
+        "methods": [
+            "public MelodyComposer()",
+            "public Melody getMelody()",
+            "public void appendNote(int, int)",
+            "public void setBPM(int)",
+            "public void resetMelody()",
+            "public int length()",
+            "public static int maxLength()",
+        ],
+    },
+    "com/siemens/mp/game/GraphicObject": {
+        "extends": "com.siemens.mp.misc.NativeMem",
+        "methods": [
+            "public GraphicObject()",
+            "public void setVisible(boolean)",
+            "public boolean getVisible()",
+            "public void paint(javax.microedition.lcdui.Graphics, int, int)",
+        ],
+    },
+    "com/siemens/mp/game/GraphicObjectManager": {
+        "extends": "com.siemens.mp.misc.NativeMem",
+        "methods": [
+            "public GraphicObjectManager()",
+            "public void addObject(com.siemens.mp.game.GraphicObject)",
+            "public void insertObject(com.siemens.mp.game.GraphicObject, int)",
+            "public void deleteObject(com.siemens.mp.game.GraphicObject)",
+            "public void deleteObject(int)",
+            "public com.siemens.mp.game.GraphicObject getObjectAt(int)",
+            "public int getObjectPosition(com.siemens.mp.game.GraphicObject)",
+            "public static byte[] createTextureBits(int, int, byte[])",
+            "public void paint(com.siemens.mp.game.ExtendedImage, int, int)",
+            "public void paint(javax.microedition.lcdui.Image, int, int)",
+        ],
+    },
+    "com/siemens/mp/game/Sprite": {
+        "extends": "com.siemens.mp.game.GraphicObject",
+        "methods": [
+            "public Sprite(byte[], int, int, int, byte[], int, int)",
+            "public Sprite(javax.microedition.lcdui.Image, javax.microedition.lcdui.Image, int)",
+            "public Sprite(com.siemens.mp.game.ExtendedImage, com.siemens.mp.game.ExtendedImage, int)",
+            "public void setPosition(int, int)",
+            "public int getXPosition()",
+            "public int getYPosition()",
+            "public void setCollisionRectangle(int, int, int, int)",
+            "public void setFrame(int)",
+            "public int getFrame()",
+            "public boolean isCollidingWith(com.siemens.mp.game.Sprite)",
+            "public boolean isCollidingWithPos(int, int)",
+            "public void paint(javax.microedition.lcdui.Graphics, int, int)",
+        ],
+    },
+    "com/siemens/mp/game/TiledBackground": {
+        "extends": "com.siemens.mp.game.GraphicObject",
+        "methods": [
+            "public TiledBackground(byte[], byte[], byte[], int, int)",
+            "public TiledBackground(javax.microedition.lcdui.Image, javax.microedition.lcdui.Image, byte[], int, int)",
+            "public TiledBackground(com.siemens.mp.game.ExtendedImage, com.siemens.mp.game.ExtendedImage, byte[], int, int)",
+            "public void setPositionInMap(int, int)",
+            "public void paint(javax.microedition.lcdui.Graphics, int, int)",
         ],
     },
     "com/siemens/mp/game/ExtendedImage": {
+        "extends": "com.siemens.mp.misc.NativeMem",
         "methods": [
             "public ExtendedImage(javax.microedition.lcdui.Image)",
             "public void blitToScreen(int, int)",
             "public void clear(byte)",
             "public javax.microedition.lcdui.Image getImage()",
+            "public int getPixel(int, int)",
+            "public void setPixel(int, int, byte)",
+            "public void getPixelBytes(byte[], int, int, int, int)",
+            "public void setPixels(byte[], int, int, int, int)",
         ],
     },
     "com/siemens/mp/game/Light": {
         "methods": [
             "public static void setLightOn()",
             "public static void setLightOff()",
+        ],
+    },
+    "com/siemens/mp/ui/Image": {
+        "extends": "javax.microedition.lcdui.Image",
+        "constants": {"COLOR_BMP_8BIT": "5"},
+        "methods": [
+            "protected Image()",
+            "public static javax.microedition.lcdui.Image createRGBImage(byte[], int, int, int) throws java.io.IOException",
+            "public static javax.microedition.lcdui.Image createImageFromBitmap(byte[], int, int)",
+            "public static javax.microedition.lcdui.Image createTransparentImageFromBitmap(byte[], int, int)",
+            "public static javax.microedition.lcdui.Image createImageWithoutScaling(String) throws java.io.IOException",
+            "public static void mirrorImageHorizontally(javax.microedition.lcdui.Image)",
+            "public static void mirrorImageVertically(javax.microedition.lcdui.Image)",
+            "public static javax.microedition.lcdui.Image getNativeImage(com.siemens.mp.ui.Image)",
+        ],
+    },
+    "com/siemens/mp/io/File": {
+        "constants": {
+            "INSIDE_STORAGE_PATH": "1",
+            "OUTSIDE_STORAGE_PATH": "0",
+            "STORAGE_DRIVE": '"a:"',
+        },
+        "methods": [
+            "public File()",
+            "public int open(String) throws java.io.IOException",
+            "public int close(int) throws java.io.IOException",
+            "public int read(int, byte[], int, int) throws java.io.IOException",
+            "public int write(int, byte[], int, int) throws java.io.IOException",
+            "public int length(int) throws java.io.IOException",
+            "public int seek(int, int) throws java.io.IOException",
+            "public static int exists(String) throws java.io.IOException",
+            "public static int delete(String) throws java.io.IOException",
+            "public static int rename(String, String) throws java.io.IOException",
+            "public static int spaceAvailable() throws java.io.IOException",
+            "public static boolean isDirectory(String) throws java.io.IOException",
+            "public static String[] list(String) throws java.io.IOException",
+            "public static String buildPath(String)",
+            "public static int checkFileName(String)",
+            "public static int copy(String, String) throws java.io.IOException",
+            "public static int debugWrite(String, String) throws java.io.IOException",
+            "public static void truncate(int, int) throws java.io.IOException",
+        ],
+    },
+    "com/siemens/mp/io/Connection": {
+        "methods": [
+            "public Connection(String)",
+            "public void send(byte[])",
+            "public static void setListener(com.siemens.mp.io.ConnectionListener)",
+            "public com.siemens.mp.io.ConnectionListener getListener()",
+        ],
+    },
+    "com/siemens/mp/io/ConnectionListener": {
+        "interface": True,
+        "methods": ["void receiveData(byte[])"],
+    },
+    "com/siemens/mp/NotAllowedException": {
+        "extends": "java.lang.Exception",
+        "methods": [
+            "public NotAllowedException()",
+            "public NotAllowedException(String)",
+        ],
+    },
+    "com/siemens/mp/gsm/SMS": {
+        "methods": [
+            "public SMS()",
+            "public static int send(String, String)",
+            "public static int send(String, byte[])",
+        ],
+    },
+    "com/siemens/mp/color_game/GameCanvas": {
+        "extends": "javax.microedition.lcdui.game.GameCanvas",
+        "abstract": True,
+        "methods": [
+            "protected GameCanvas(boolean)",
+            "public void flushGraphics()",
+            "public void keyPressed(int)",
+        ],
+    },
+    "com/siemens/mp/color_game/TiledLayer": {
+        "extends": "com.siemens.mp.color_game.Layer",
+        "methods": [
+            "public TiledLayer(int, int, javax.microedition.lcdui.Image, int, int)",
+            "public int createAnimatedTile(int)",
+            "public void setAnimatedTile(int, int)",
+            "public int getAnimatedTile(int)",
+            "public void setCell(int, int, int)",
+            "public int getCell(int, int)",
+            "public void fillCells(int, int, int, int, int)",
+            "public final int getCellWidth()",
+            "public final int getCellHeight()",
+            "public final int getColumns()",
+            "public final int getRows()",
+            "public void setStaticTileSet(javax.microedition.lcdui.Image, int, int)",
+            "public final void paint(javax.microedition.lcdui.Graphics)",
+        ],
+    },
+    "com/siemens/mp/media/Control": {
+        "interface": True,
+        "extends": "javax.microedition.media.Control",
+    },
+    "com/siemens/mp/media/Controllable": {
+        "interface": True,
+        "methods": [
+            "com.siemens.mp.media.Control getControl(String)",
+            "com.siemens.mp.media.Control[] getControls()",
+        ],
+    },
+    "com/siemens/mp/media/Player": {
+        "interface": True,
+        "extends": "com.siemens.mp.media.Controllable, javax.microedition.media.Player",
+        "methods": [
+            "void addPlayerListener(com.siemens.mp.media.PlayerListener)",
+            "void removePlayerListener(com.siemens.mp.media.PlayerListener)",
+        ],
+    },
+    "com/siemens/mp/media/PlayerListener": {
+        "interface": True,
+        "constants": {
+            "BUFFERING_STARTED": '"BUFFERING_STARTED"',
+            "BUFFERING_STOPPED": '"BUFFERING_STOPPED"',
+            "CLOSED": '"CLOSED"',
+            "DEVICE_AVAILABLE": '"DEVICE_AVAILABLE"',
+            "DEVICE_UNAVAILABLE": '"DEVICE_UNAVAILABLE"',
+            "DURATION_UPDATED": '"DURATION_UPDATED"',
+            "END_OF_MEDIA": '"END_OF_MEDIA"',
+            "ERROR": '"ERROR"',
+            "RECORD_ERROR": '"RECORD_ERROR"',
+            "RECORD_STARTED": '"RECORD_STARTED"',
+            "RECORD_STOPPED": '"RECORD_STOPPED"',
+            "SIZE_CHANGED": '"SIZE_CHANGED"',
+            "STARTED": '"STARTED"',
+            "STOPPED": '"STOPPED"',
+            "STOPPED_AT_TIME": '"STOPPED_AT_TIME"',
+            "VOLUME_CHANGED": '"VOLUME_CHANGED"',
+        },
+        "methods": [
+            "void playerUpdate(com.siemens.mp.media.Player, String, Object)",
+        ],
+    },
+    "com/siemens/mp/media/MediaException": {
+        "extends": "javax.microedition.media.MediaException",
+        "methods": [
+            "public MediaException()",
+            "public MediaException(String)",
+            "public MediaException(Exception)",
+        ],
+    },
+    "com/siemens/mp/media/control/VolumeControl": {
+        "interface": True,
+        "extends": "com.siemens.mp.media.Control, javax.microedition.media.control.VolumeControl",
+    },
+    "com/siemens/mp/media/Manager": {
+        "extends": "javax.microedition.media.Manager",
+        "methods": [
+            "public static com.siemens.mp.media.Player createPlayer(String)",
+            "public static com.siemens.mp.media.Player createPlayer(java.io.InputStream, String)",
+            "public static String[] getSupportedContentTypes(String)",
+            "public static String[] getSupportedProtocols(String)",
+            "public static void playTone(int, int, int)",
+        ],
+    },
+    "com/vodafone/v10/sound/Sound": {
+        "methods": [
+            "public Sound(byte[])",
+            "public Sound(String) throws java.io.IOException",
+        ],
+    },
+    "com/vodafone/v10/sound/SoundPlayer": {
+        "methods": [
+            "public static com.vodafone.v10.sound.SoundPlayer getPlayer()",
+            "public com.vodafone.v10.sound.SoundTrack getTrack()",
+            "public com.vodafone.v10.sound.SoundTrack getTrack(int)",
+            "public void disposeTrack(com.vodafone.v10.sound.SoundTrack)",
+        ],
+    },
+    "com/vodafone/v10/sound/SoundTrack": {
+        "methods": [
+            "public SoundTrack()",
+            "public SoundTrack(int)",
+            "public com.vodafone.v10.sound.Sound getSound()",
+            "public int getState()",
+            "public void play()",
+            "public void play(int)",
+            "public void stop()",
+            "public void removeSound()",
+            "public void setSound(com.vodafone.v10.sound.Sound)",
+            "public void setVolume(int)",
+        ],
+    },
+    "com/vodafone/v10/system/device/DeviceControl": {
+        "constants": {
+            "BATTERY": "1", "FIELD_INTENSITY": "2", "KEY_STATE": "3",
+            "VIBRATION": "4", "BACK_LIGHT": "5", "EIGHT_DIRECTIONS": "6",
+        },
+        "methods": [
+            "public DeviceControl()",
+            "public static synchronized com.vodafone.v10.system.device.DeviceControl getDefaultDeviceControl()",
+            "public static void setMailListener(com.vodafone.v10.system.device.MailListener)",
+            "public static void setRingStateListener(com.vodafone.v10.system.device.RingStateListener)",
+            "public static void setScheduledAlarmListener(com.vodafone.v10.system.device.ScheduledAlarmListener)",
+            "public static void setTelephonyListener(com.vodafone.v10.system.device.TelephonyListener)",
+            "public void blink(int, int, int)",
+            "public int getDeviceState(int)",
+            "public boolean getKeyRepeatState(int)",
+            "public boolean isDeviceActive(int)",
+            "public boolean setDeviceActive(int, boolean)",
+            "public boolean setKeyRepeatState(int, boolean)",
+        ],
+    },
+    "com/vodafone/v10/system/device/MailListener": {
+        "interface": True,
+        "constants": {"SMS": "1", "MMS": "2", "CBS": "3", "WEB": "4"},
+        "methods": ["void received(int)"],
+    },
+    "com/vodafone/v10/system/device/RingStateListener": {
+        "interface": True,
+        "methods": ["void ringStarted()", "void ringStopped()"],
+    },
+    "com/vodafone/v10/system/device/ScheduledAlarmListener": {
+        "interface": True,
+        "methods": ["void notice(String)"],
+    },
+    "com/vodafone/v10/system/device/TelephonyListener": {
+        "interface": True,
+        "methods": ["void ring()", "void hungup()"],
+    },
+    "com/mot/iden/multimedia/Vibrator": {
+        "methods": ["public static void vibrateFor(int)",
+                    "public static void vibratorOff()"],
+    },
+    "com/samsung/util/AudioClip": {
+        "constants": {"TYPE_MMF": "1", "TYPE_MP3": "2", "TYPE_MIDI": "3"},
+        "fields": [("formatMIMEType", "[Ljava/lang/String;")],
+        "methods": [
+            "public AudioClip(int, String)",
+            "public AudioClip(int, byte[], int, int)",
+            "public static boolean isSupported()",
+            "public void play(int, int)",
+            "public void pause()",
+            "public void resume()",
+            "public void stop()",
+            "public boolean isRunning()",
+            "public void close()",
+        ],
+    },
+    "javax/microedition/io/PushRegistry": {
+        "methods": [
+            "public static String[] listConnections(boolean)",
         ],
     },
     # ---- Sprint PCS carrier extensions (Pac-Man mobile archive) --------
@@ -1912,6 +2330,63 @@ CLASSES = {
             "public void deleteCategory(String) throws java.io.IOException, LandmarkException",
         ],
     },
+    # ---- BlackBerry/RIM compatibility (net.rim.device.api.system) ----
+    "net/rim/device/api/system/KeypadListener": {
+        "interface": True,
+        "constants": {
+            "STATUS_ALT": "1",
+            "STATUS_SHIFT": "2",
+            "STATUS_CAPS_LOCK": "4",
+            "STATUS_KEY_HELD_WHILE_ROLLING": "8",
+            "STATUS_ALT_LOCK": "16",
+            "STATUS_SHIFT_LEFT": "32",
+            "STATUS_SHIFT_RIGHT": "64",
+            "STATUS_NOT_FROM_KEYPAD": "32768",
+            "STATUS_TRACKWHEEL": "1073741824",
+            "STATUS_FOUR_WAY": "536870912",
+        },
+    },
+    "net/rim/device/api/system/KeyListener": {
+        "interface": True,
+        "extends": "net.rim.device.api.system.KeypadListener",
+        "methods": [
+            "boolean keyChar(char, int, int)",
+            "boolean keyDown(int, int)",
+            "boolean keyRepeat(int, int)",
+            "boolean keyStatus(int, int)",
+            "boolean keyUp(int, int)",
+        ],
+    },
+    "net/rim/device/api/system/TrackwheelListener": {
+        "interface": True,
+        "extends": "net.rim.device.api.system.KeypadListener",
+        "methods": [
+            "boolean trackwheelClick(int, int)",
+            "boolean trackwheelRoll(int, int, int)",
+            "boolean trackwheelUnclick(int, int)",
+        ],
+    },
+    "net/rim/device/api/system/GlobalEventListener": {
+        "interface": True,
+        "methods": [
+            "void eventOccurred(long, int, int, Object, Object)",
+        ],
+    },
+    "net/rim/device/api/system/Application": {
+        "methods": [
+            "public static Application getApplication()",
+            "public void addKeyListener(KeyListener)",
+            "public void addKeyListener(KeyListener, boolean)",
+            "public void removeKeyListener(KeyListener)",
+            "public void addTrackwheelListener(TrackwheelListener)",
+            "public void removeTrackwheelListener(TrackwheelListener)",
+            "public void addGlobalEventListener(GlobalEventListener)",
+            "public void removeGlobalEventListener(GlobalEventListener)",
+            "public void invokeLater(Runnable)",
+            "public int invokeLater(Runnable, long, boolean)",
+            "public void invokeAndWait(Runnable)",
+        ],
+    },
 }
 
 RETURNING = {
@@ -2030,6 +2505,11 @@ def emit(path, name, spec, out_root):
             # and does not compile - while the same code against the real API
             # compiles.  The stub has to hold the same type the spec does.
             lines.append("    public static final byte %s = %s;\n"
+                         % (cname, cval[5:]))
+        elif cval.startswith("long:"):
+            # Long constants (StopTimeControl.RESET) must carry the same type
+            # as the real API, because javac folds them into the caller.
+            lines.append("    public static final long %s = %s;\n"
                          % (cname, cval[5:]))
         else:
             lines.append("    public static final int %s = %s;\n" % (cname, cval))

@@ -6,6 +6,17 @@ Nothing else in `src/` opens a file, allocates from the OS, reads a clock or
 touches a screen. Bringing the emulator up on a new board means writing one C
 file that fills that struct in.
 
+`nj_port.h` holds only the generic contract. Built-in ports have their own
+headers: [`nj_port_headless.h`](../include/nj2me/nj_port_headless.h),
+[`nj_port_sdl2.h`](../include/nj2me/nj_port_sdl2.h),
+[`nj_port_android.h`](../include/nj2me/nj_port_android.h) and
+[`nj_port_esp32.h`](../include/nj2me/nj_port_esp32.h). The SDL2 client loop is
+declared in [`nj_client_sdl2.h`](../include/nj2me/nj_client_sdl2.h), the
+remappable key slots in [`nj_bindings.h`](../include/nj2me/nj_bindings.h), and
+detected-canvas snapping in [`nj_detect.h`](../include/nj2me/nj_detect.h). A
+port includes `nj_port.h` plus the header for its backend; application code
+includes the platform header whose entry points it calls.
+
 ## The contract in full
 
 Five callbacks are mandatory. Everything else is optional and degrades
@@ -1026,7 +1037,7 @@ builds and runs against an app that has none of the Java classes:
 
 | Hook | Implementation |
 |---|---|
-| `install_codecs` | `PlatformImage.java` wraps `BitmapFactory`, so BMP and WebP (which this runtime cannot read at all) decode on Android. It is registered at priority `-1`, *below* the built-in providers, because BitmapFactory mishandles palette PNGs with `tRNS` and the built-in PNG decoder does not |
+| `install_codecs` | `PlatformImage.java` wraps `BitmapFactory`, so WebP (which this runtime has no built-in decoder for) and BMP when `NJ_ENABLE_BMP=0` decode on Android. It is registered at priority `-1`, *below* the built-in providers, because BitmapFactory mishandles palette PNGs with `tRNS` and the built-in PNG decoder does not |
 | `inflate` / `inflate_raw` | the platform's `zlib`, driven with `Z_FINISH` into a buffer of the declared size |
 | `audio_decode` | `PlatformAudio.java` drives `MediaCodec` directly — **not** `MediaExtractor`, which on the API 36 emulator fails with `Service media.extractor didn't start` in an app process |
 | `midi_open` … | `MidiPlayer.java` hands the file to the platform's own General MIDI synthesizer (Sonivox, behind `MediaPlayer`) |
@@ -1038,32 +1049,36 @@ builds and runs against an app that has none of the Java classes:
 account: one MIDlet that feeds the runtime five assets — `pic.bmp`, `pic.webp`,
 `pic.png`, `tone.mp3` and `tone.amr` — through `Image.createImage(byte[])` and
 `Manager.createPlayer()`, and prints one `PLATFORM <name> OK/FAILED` line each.
-The same JAR is a positive test on Android and a negative one on the desktop,
-and both answers are the expected ones:
+On Android all five decode; a default desktop build decodes four itself and
+only WebP refuses:
 
 ```
 (desktop, headless)
-PLATFORM pic.bmp   FAILED java.io.IOException: cannot decode image: 3126 bytes starting 42 4d 36 0c
+PLATFORM pic.bmp   OK     32x32 ffff0000 ff0000ff
+PLATFORM pic.webp  FAILED java.lang.IllegalArgumentException: cannot decode image: 46 bytes starting 52 49 46 46: unrecognised image format
 PLATFORM pic.png   OK     32x32 ffff0000 ff0000ff
+PLATFORM tone.mp3  OK     duration=600816 played=130612
 PLATFORM tone.amr  OK     duration=520000 played=520000
 (Android, API 36 and API 21)
 PLATFORM pic.bmp OK / pic.webp OK / pic.png OK / tone.mp3 OK / tone.amr OK
 ```
 
-The Android line was measured three times: once with everything built in, once
-with `tools/build_android_apk.sh --no-amr --no-inflate --no-wav --no-gif`, and
-once with `--no-png --no-jpeg --no-gif`. Every one of the five answers still
-comes from the platform in all three — the JAR itself is inflated by the
-platform's `zlib` through `inflate_raw`, AMR is decoded by `MediaCodec`, and the
-pictures go through `BitmapFactory` even when all three built-in image decoders
-are compiled out. That last run is the one that matters for `install_codecs`:
-priority `-1` only keeps the built-in in front while it exists.
+The Android line was originally measured three times: once with everything
+built in, once with `tools/build_android_apk.sh --no-amr --no-inflate --no-wav
+--no-gif`, and once with `--no-png --no-jpeg --no-gif`. Those runs predate the
+built-in BMP and MP3 decoders. To attribute all five answers to the platform
+now, cut those too (`--no-bmp`, and `NJ_EXTRA_DEFS=-DNJ_ENABLE_MP3=0`): the JAR
+itself is inflated by the platform's `zlib` through `inflate_raw`, AMR is
+decoded by `MediaCodec`, and the pictures go through `BitmapFactory` when the
+built-in image decoders are compiled out. That last arrangement is the one
+that matters for `install_codecs`: priority `-1` only keeps the built-in in
+front while it exists.
 
-A decoder that is compiled out says so **by name**: the MIDlet's `IOException`
-now carries the provider's reason, so
+A decoder that is compiled out says so **by name**: the MIDlet's
+`IllegalArgumentException` now carries the provider's reason, so
 
 ```
-PLATFORM pic.png FAILED java.io.IOException: cannot decode image: 102 bytes
+PLATFORM pic.png FAILED java.lang.IllegalArgumentException: cannot decode image: 102 bytes
   starting 89 50 4e 47: this build has no PNG decoder; install one with
   nj_codec_register() (see include/nj2me/nj_codec.h)
 ```
@@ -1120,13 +1135,22 @@ worker thread with a join timeout, because the platform's own connect has none.
 call ends up in `waitSocketSignal`), and one thread per server is cheaper than
 one per poll. The manifest declares `BLUETOOTH`/`BLUETOOTH_ADMIN` (up to API 30)
 plus `BLUETOOTH_SCAN`/`BLUETOOTH_CONNECT`/`BLUETOOTH_ADVERTISE`. The three
-modern ones are runtime permissions: this app never raises the prompt itself, so
-on a device running Android 12 or newer grant them once with
+modern ones are runtime permissions. On Android 12 or newer the app asks for
+all three (they share the system's Nearby devices permission group) the first
+time a MIDlet actually uses JSR 82: the request is made on the game's Activity,
+the VM thread waits up to a minute for the answer, and permission state is
+re-read with `checkSelfPermission()` rather than taken from the callback.
+Granting runs the earlier Bluetooth setup and continues the MIDlet call;
+refusing, cancelling, destroying the Activity or the timeout leaves
+`LocalDevice.getLocalDevice()` raising `BluetoothStateException`, the same
+answer a radio-less handset gives, and the game keeps playing. A MIDlet that
+never touches `javax.bluetooth` never sees a prompt, and an app that already
+holds the grants is never asked again. For automation the permissions can
+still be pre-granted with
 `adb shell pm grant com.lucinhu.nj2me android.permission.BLUETOOTH_CONNECT`
-(and `...BLUETOOTH_SCAN`, and `...BLUETOOTH_ADVERTISE` if the MIDlet calls
-`setDiscoverable()`). Until then `LocalDevice.getLocalDevice()` raises
-`BluetoothStateException`, which is the correct answer from a program's point of
-view: no radio is available, keep playing.
+(same for `BLUETOOTH_SCAN` and `BLUETOOTH_ADVERTISE`). The design and the
+emulator walk are recorded in
+[the Bluetooth runtime-permission note](notes/2026-12-27-android-bluetooth-runtime-permission.md).
 
 An Android emulator HAS a virtual adapter, so there the walk goes further: the
 address and name come back, `setDiscoverable()` works once `BLUETOOTH_ADVERTISE`

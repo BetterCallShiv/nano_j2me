@@ -1,20 +1,35 @@
-# nano_j2me
+<p align="center">
+  <img src="data/nj2me.png" width="112" alt="nano_j2me icon">
+</p>
 
-**English** | [简体中文](README.zh-CN.md)
-
-[![latest release](https://img.shields.io/github/v/release/lucinhu/nano_j2me?sort=semver&label=release&color=blue)](https://github.com/lucinhu/nano_j2me/releases/latest)
-[![licence](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
-[![tests](https://img.shields.io/badge/ctest-232%20passing-brightgreen)](docs/VERIFICATION.md)
-[![sanitized](https://img.shields.io/badge/sanitized-ASan%20%2B%20UBSan%20%2B%20LSan-brightgreen)](tools/run_sanitized_tests.sh)
-[![C99](https://img.shields.io/badge/C99-no%20dependencies-informational)](#design-commitments)
+<h1 align="center">nano_j2me</h1>
 
 <p align="center">
-  <img src="data/nj2me.png" width="96" alt="">
+  <strong>A complete J2ME runtime in portable C99 — desktop, Android, browser, and tiny hardware.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/lucinhu/nano_j2me/releases/latest"><img src="https://img.shields.io/github/v/release/lucinhu/nano_j2me?sort=semver&label=release&color=blue" alt="latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-blue" alt="MIT licence"></a>
+  <a href="docs/VERIFICATION.md"><img src="https://img.shields.io/badge/ctest-235%20passing-brightgreen" alt="235 tests passing"></a>
+  <a href="tools/run_sanitized_tests.sh"><img src="https://img.shields.io/badge/sanitized-ASan%20%2B%20UBSan%20%2B%20LSan-brightgreen" alt="sanitized"></a>
+  <a href="#design-commitments"><img src="https://img.shields.io/badge/C99-no%20dependencies-informational" alt="C99, no dependencies"></a>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20Android%20%7C%20Web%20%7C%20libretro%20%7C%20ESP32-blue" alt="platforms">
+  <img src="https://img.shields.io/badge/interface-English%20%7C%20%E4%B8%AD%E6%96%87-informational" alt="English and Chinese interfaces">
+</p>
+
+<p align="center">
+  <a href="README.zh-CN.md">简体中文</a> · <strong>English</strong>
 </p>
 
 A J2ME (CLDC 1.1 / MIDP 2.0) runtime written in portable C99. It runs the `.jar`
 games written for feature phones on a PC, a phone, a microcontroller, or a web
 browser — the same runtime everywhere, with one small `nj_port` per platform.
+
+**Jump to:** [Why nano_j2me?](#why-nano-j2me) · [Screenshots](#screenshots) · [Language support](#language-support) · [Platforms](#platforms) · [Documentation](#documentation)
 
 > **AI-driven development.** This is an AI-programming-driven project: the
 > design, implementation, debugging and verification loop is driven by
@@ -25,20 +40,26 @@ browser — the same runtime everywhere, with one small `nj_port` per platform.
 > [ESP32-S31 (Korvo) port](https://github.com/lucinhu/esp32s31-korvo-nano-j2me) ·
 > [latest release](https://github.com/lucinhu/nano_j2me/releases/latest)
 
+## Why nano_j2me?
+
 - **The whole phone, not a subset.** CLDC 1.1 bytecodes including `long`,
   `double`, exceptions, `synchronized` and `jsr`/`ret`; MIDP 2.0 LCDUI and game
   APIs; RMS, JSR 75 files, JSR 135 media, JSR 184 M3G, Mascot Capsule Micro3D,
-  JSR 82 Bluetooth discovery and JSR 256 sensors.
+  Vodafone V10 J3D, JSR 82 Bluetooth discovery and JSR 256 sensors.
 - **No dependencies.** `cc` and CMake are enough. No C++, no JVM, no libc
   requirement for freestanding builds, no zlib/libpng/libjpeg — DEFLATE, PNG,
   JPEG, GIF, WAV, AMR-NB, MP3, MIDI, H.263 and MPEG-4 Part 2 are in-tree.
 - **Vendor APIs from real games, implemented honestly.** The Nokia UI
   extensions (`MultipointTouch`, `CanvasItem` overlays, `FullCanvas`, the
-  clipboard/indicator/notification/gesture families), Siemens
-  `color_game` layers and sprites, Sprint PCS carrier media wrappers, the
-  Immersion VibeTonz stub, the JSR-177 `pki` certificate/exception linkage
-  surface, the JSR-82 Bluetooth state/surface calls and JSR-75 file sizes are
-  all present because shipped games link them;
+  clipboard/indicator/notification/gesture families), the Siemens
+  `com.siemens.mp.*` game, 2D, IO, media, message and image families,
+  Vodafone `DeviceControl`, sound wrappers and J3D compatibility classes,
+  RIM/BlackBerry `Application` and listener interfaces, Samsung `AudioClip`,
+  Sprint PCS carrier media
+  wrappers, the Motorola vibrator, the Immersion VibeTonz stub, the JSR-177
+  `pki` certificate/exception linkage surface, the JSR-82 Bluetooth
+  state/surface calls and JSR-75 file sizes are all present because shipped
+  games link them;
   where the emulated handset has no hardware (no motor, no carrier audio) the
   call is a documented no-op rather than a fake success.
 - **Every finger.** The Android APK, the libretro core and the headless runner
@@ -49,14 +70,18 @@ browser — the same runtime everywhere, with one small `nj_port` per platform.
   (about ten callbacks). The runtime keeps zero mutable global state; several VMs
   can coexist in one process, and `nj_vm_destroy()` returns the bytes it released.
 - **Cheatable.** The libretro core accepts `<arena offset>:<hex bytes>` cheat codes over the exposed Java arena and re-applies them every frame (frontend cheat search gives the offsets); the Android APK has the same engine with an in-game panel that **searches** for a value, narrows the candidate list, **change-searches** by the control-variable method (record a baseline, then keep addresses that changed / stayed / grew / shrank) and generates the code, with a choice between a continuous code and a single write. Both read the same file format. See [the cheat note](docs/notes/2026-11-19-android-cheat-editor.md), [the search note](docs/notes/2026-11-19-cheat-search.md) and [the change-search note](docs/notes/2026-11-22-cheat-change-search.md).
-- **Verifiable.** 232 registered tests pass under `ctest`; 399 of the 404
+- **Speaks your language.** The desktop client, both Android editions, and the
+  bundled web shell have complete English and Simplified Chinese interfaces,
+  selected automatically or switched in-app. See [Language support](#language-support).
+- **Verifiable.** 235 registered tests pass under `ctest`; 399 of the 404
   in-repository corpus titles run (the exceptions are one game that throws
   inside its own thread, one title that exits by itself after 91 frames, two
   that never show a frame, and one truncated archive), and the 646-title
-  fetched corpus brings the measured total to 1036 running titles. The whole
-  measured corpus also runs under an ASan+UBSan build with zero sanitizer
-  reports; every claim below is checked by a test, a gate or a recorded
-  playback.
+  fetched corpus brings the measured total to 1036 running titles. A separate
+  808-title fetched batch was launch-scanned for missing classes, methods and
+  fields with zero linkage errors. The whole measured corpus also runs under
+  an ASan+UBSan build with zero sanitizer reports; every claim below is checked
+  by a test, a gate or a recorded playback.
 
 ## Screenshots
 
@@ -164,6 +189,23 @@ headers, the libretro core and a desktop entry:
 yay -S nano-j2me        # releases; nano-j2me-git tracks master
 ```
 
+## Language support
+
+The desktop client, the standard and legacy Android apps, and the bundled web
+shell ship with **English** and **简体中文** interfaces.
+
+| Platform | How the language is selected |
+|---|---|
+| **Desktop client** | **Settings → Language** offers **Auto**, **中文**, and **English**. Auto checks `LC_ALL`, `LC_MESSAGES`, and `LANG`; `C`/`POSIX` and non-Chinese locales use English, and an unset locale falls back to Chinese. |
+| **Android** | Follows the device language: Chinese when the system language starts with `zh`, English otherwise. |
+| **Web shell** | Uses the saved preference, or the browser language on the first visit, with a one-click **中文 / English** switcher in the library header. The choice is remembered in `localStorage`. |
+
+The browser shell's manifest name and page title are language-neutral, and a small
+bootstrap script sets the document language before the styles load. Details and
+test evidence are in the [language-support note](docs/notes/2026-12-25-language-support.md).
+Desktop and Android translations live next to their UI; the web shell's two
+message tables are in `web/js/i18n.js`.
+
 ## Building
 
 On native builds with Python 3.8+, the [original MIT-licensed GM bank](docs/GM_BANK.md) is generated locally. The compact renderer remains available with `-DNJ_MIDI_GM=OFF`. Cross builds opt in with `-DNJ_MIDI_GM=ON`.
@@ -187,7 +229,7 @@ the fixtures are ~1 MB of regenerable data):
 
 ```sh
 cmake --build build --target nj_fixtures
-ctest --test-dir build --output-on-failure     # 232 tests
+ctest --test-dir build --output-on-failure     # 235 tests
 ```
 
 The fixture step is separate on purpose: a plain `cmake --build` stays a compile
@@ -213,6 +255,22 @@ in-game panel's **手柄映射** row points each face button, shoulder, trigger,
 Start/Select and extra button at any phone key; the D-pad and left stick keep
 the four directions, and an unmapped button is deliberately ignored.
 
+In the standard Android app, open **≡ → 画面 → 屏幕方向** during play.
+The default follows the game's aspect ratio. You can follow the system rotation
+setting or lock either landscape or portrait in either direction. The choice
+takes effect immediately and is saved per game. The game keeps its original
+canvas size and the on-screen controls rotate with the window.
+
+In the Android library, open **⋮ → 按键布局** and tap **保存** to share the
+keys, opacity and picture adjustments across games. Choose **布局 → 自定义**
+before saving to clear the virtual keys for a physical controller. If you
+leave the picture untouched, each game still fits its own canvas automatically.
+
+Open **≡ → 调整画面和按键** during play to save changes for just that game.
+Choose **布局 → 设为默认布局** to make them the shared default instead.
+**布局 → 跟随默认布局** clears that game's pad and picture overrides while
+keeping its saves and screen orientation.
+
 Some titles check which handset they are on. A built-in profile answers as a
 real phone, identity properties included:
 
@@ -224,8 +282,9 @@ build/nj2me --prop microedition.platform=Nokia6230/05.50 game.jar
 
 ## Web version (WebAssembly)
 
-The same runtime compiles to WebAssembly with Emscripten. There is no
-server-side emulation and no pthreads: the interpreter is driven one frame per
+The same runtime compiles to WebAssembly with Emscripten. The bundled shell is
+available in English and Simplified Chinese (see [Language support](#language-support)).
+There is no server-side emulation and no pthreads: the interpreter is driven one frame per
 `requestAnimationFrame` through a virtual clock, so any static file host is
 enough, and imported games never leave the browser. A live demo is published
 at <https://lucinhu.github.io/nano_j2me/> by
@@ -247,7 +306,9 @@ on-screen keypad or a standard gamepad (Gamepad API); a frame-rate cap
 (display refresh / 60 / 30 / 24 / 20 / 15 fps, default 30 — the cadence J2ME
 phones serviced, applied live and remembered per game) keeps titles at their
 intended speed on high-refresh screens, the game speed
-(100/150/200 %) is remembered per title too, and the tools panel can rebind the
+(100/150/200 %) is remembered per title too, a **device profile** selector
+(auto or one of five classic handsets) answers games' handset-identity queries
+at the next launch and is remembered per title, and the tools panel can rebind the
 eight game actions to any keyboard key (also remembered per title); JARs that ship several
 MIDlets get a startup chooser in the tools panel. Cards of titles covered by
 the [403-title compatibility audit](docs/WEB.md#full-corpus-audit-403-titles)
@@ -257,7 +318,7 @@ library (search, sort and a favourites filter), save files and up to three save 
 state keeps a thumbnail of the saved screen, can be given a name that survives
 a reload and names its exported file, and can be exported as a `.njst` file and
 imported back), a continue card above the grid opens the last played title, an optional save-on-exit (shown in the panel as a loadable/clearable auto-save row) plus auto-resume continues a title from its
-newest save, and the shell ships
+newest save, re-importing a JAR refreshes its package metadata while keeping these per-title choices, and the shell ships
 a manifest plus a service worker, so after one visit it works as an installed
 app and reopens offline (engine included). The
 JavaScript⇄C API, persistence layout and limits are in
@@ -311,11 +372,13 @@ that way:
 | CLDC 1.1 VM: class-file parser/linker, interpreter, arena heap + mark & sweep GC, green threads and monitors, exceptions | complete |
 | `java.lang`, `java.util`, `java.io`, RMS, JSR 75 `FileConnection` | complete |
 | MIDP 2.0 LCDUI and `lcdui.game` (Canvas, GameCanvas, TextBox, forms, lists, alerts, sprites, tiled layers) | complete |
-| JSR 135 media: tones, MIDI, WAV, AMR-NB, MP3, H.263 and MPEG-4 Part 2 video players | complete |
+| JSR 135 media: tones, MIDI, WAV, AMR-NB, MP3, H.263 and MPEG-4 Part 2 video players | complete; every Player also answers `StopTimeControl` (`setStopTime`, `RESET`) |
 | JSR 184 M3G: scene graph, `.m3g` parser, animation, skinned meshes, camera/light/fog, software rasterizer | complete |
 | Mascot Capsule Micro3D v3: figures, command lists, affine/parallel/perspective projections | complete |
+| Vodafone V10 J3D (`com.vodafone.v10.graphics.j3d`): figures, transforms, lights, toon/semi-transparent effects, textures | complete; class layer over Micro3D |
 | Networking: `http(s)://` and `socket://` via portable port hooks; Bluetooth discovery and JSR 256 sensors | complete where a port supplies the radio |
 | Software rasterizer, bitmap fonts, image decoders, DEFLATE/ZIP | complete |
+| Vendor APIs: Nokia UI, Siemens, Vodafone, RIM/BlackBerry, Samsung, Motorola, Sprint PCS, Immersion | present for shipped games; hardware-less calls are documented no-ops |
 | Execution engines | interpreter, plus opt-in RV32, ARM64, x86-64 and MIPS32 JITs |
 
 Compatibility is measured, not claimed: of the 404-title corpus in
@@ -334,7 +397,9 @@ Per-platform results, the test ledger and known limits are in
   `tools/check_no_statics.sh` fails the build if any object file defines a
   writable symbol.
 - **One file to port.** `include/nj2me/nj_port.h` is the entire OS surface; a
-  new platform is a new `nj_port`, nothing else.
+  new platform is a new `nj_port`, nothing else. Platform-specific entry points
+  live in separate headers (`nj_port_headless.h`, `nj_port_sdl2.h`,
+  `nj_port_android.h`, `nj_port_esp32.h`).
 - **Correct first, then small.** The interpreter handles the instructions small
   JVMs skip on purpose — `long`, `double`, `synchronized`, `jsr`/`ret` — because
   old games use them.
@@ -342,7 +407,8 @@ Per-platform results, the test ledger and known limits are in
 ## Repository layout
 
 ```
-include/nj2me/      public headers; nj_port.h is the porting contract
+include/nj2me/      public headers; nj_port.h is the generic porting contract,
+                    platform entry points in separate nj_port_*.h headers
 src/core/           VM: heap, class loader, interpreter, threads, app, save states
 src/midp/           class library: LCDUI, game, RMS, media, M3G, Micro3D, io, util
 src/midp/m3g/      M3G geometry, software rasterization and backend submission
@@ -369,9 +435,12 @@ docs/               architecture, porting, compatibility, performance
 | [docs/LIBRETRO.md](docs/LIBRETRO.md) | building and using the RetroArch core |
 | [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | what is implemented, what is not, and how titles fail |
 | [docs/LIMITATIONS.md](docs/LIMITATIONS.md) | known behavioural limits of the runtime and the libretro core, with evidence |
-| [docs/CORPUS.md](docs/CORPUS.md) | the 404-title compatibility corpus and its results |
+| [docs/CORPUS.md](docs/CORPUS.md) | the 404-title compatibility corpus, fetched batches and API-linkage scans |
 | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | measured performance, per platform |
+| [docs/PLATFORM_SUPPORT.md](docs/PLATFORM_SUPPORT.md) | per-platform support matrix and known gaps |
 | [docs/VERIFICATION.md](docs/VERIFICATION.md) | the test ledger: what was run, on which build |
+| [docs/notes/2026-12-25-language-support.md](docs/notes/2026-12-25-language-support.md) | desktop, Android and web English localisation: detection, coverage and tests |
+| [docs/notes/2026-12-25-port-header-layout.md](docs/notes/2026-12-25-port-header-layout.md) | port headers: generic contract and per-backend entry points |
 
 ## Licence
 

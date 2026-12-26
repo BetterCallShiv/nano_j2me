@@ -2378,3 +2378,34 @@ Ran `tools/check_libretro_corpus_visual.py` over the merged rows directory
 
 Identical verdict set to the r61 probe — save slots, rewind, presentation
 filters and the icon changes did not change corpus rendering.
+
+## 2026-12-25 fetched-batch API-linkage audit (808 titles)
+
+A separate out-of-tree archive.org batch (`corpus-20261225-extra`, 808 JARs)
+was launch-scanned for missing classes, methods and fields. The rows are in
+`api-scan-20261225-extra-v2/rows.jsonl` under the debug-runs directory; their
+fields are `jar`, `rc`, `timeout`, `bytes`, `thrown`, `uncaught`, `escaped`,
+`linkage_errors`, `messages` and `log`.
+
+- **808 rows: 0 linkage errors.** 794 rows have no uncaught exception, timeout
+  or escaped exception.
+- 9 rows end in an uncaught exception, 5 rows time out, and 5 rows carry
+  escaped exceptions (45 escaped exceptions in total).
+- This is an API-linkage audit, not a compatibility sweep: its rows are not
+  merged into the 404-title matrix and do not imply that a title painted or
+  played. The fixes it motivated, and the title cases, are recorded in
+  [the corpus-gap note](notes/2026-12-25-corpus-gaps-and-vendor-apis.md).
+
+A further out-of-tree fetch into `corpus-20261225-extra2` added 735 files. A
+launch scan of its 717 lowercase `.jar` names produced 690 `ok`, 13 `failure`,
+7 `bad-jar`, 3 `title-exception`, 2 `timeout`, 1 `title-exit` and 1 `no-frame`
+rows in `api-scan-20261225-extra2/rows.jsonl`; the only linkage error is a
+missing runtime class (`3D Boxing` refers to an unbundled Vodafone Vector3D).
+The nine Vodafone J3D classes were implemented after that scan; `3D Boxing`
+now passes the corpus gate (see
+[the J3D note](notes/2026-12-25-vodafone-j3d.md)).
+The remaining 18 uppercase `.JAR` files were run for 60 frames: 17 exited 0
+and `FOWLING.JAR` is not a usable MIDlet suite, with no linkage errors. The
+batch motivated fixes to a null `Form` item array, `DirectGraphics`' native
+format and invalid Nokia `Sound` data; see
+[the extra2 fixes note](notes/2026-12-25-extra2-scan-and-fixes.md).

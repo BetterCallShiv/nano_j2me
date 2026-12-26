@@ -33,6 +33,7 @@
  * Exit code 0 on PASS, non-zero otherwise.
  */
 #include "nj2me/nj.h"
+#include "nj2me/nj_port_headless.h"
 #include "nj_internal.h"   /* nj_class_create_builtin: the fixture Runnable */
 #include "nj2me/nj_gfx.h"
 #include "nj2me/nj_png.h"
@@ -2303,6 +2304,15 @@ static void test_widgets(nj_vm *vm)
             OK(f2 != NULL);
             if (f2) {
                 OK(call_int(vm, f2, NJ_C_FORM, "size", "()I", NULL, &ok) == 2 && ok);
+            }
+        }
+        /* Form(String, null Item[]) is an empty Form per JSR 118. */
+        {
+            nj_ref fn = construct(vm, NJ_C_FORM, "(Ljava/lang/String;[L" NJ_C_ITEM ";)V",
+                                  (nj_value[]){ sref(str(vm, "Empty")), sref(NULL) });
+            OK(fn != NULL);
+            if (fn) {
+                OK(call_int(vm, fn, NJ_C_FORM, "size", "()I", NULL, &ok) == 0 && ok);
             }
         }
         OK(si != NULL);

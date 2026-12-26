@@ -16,6 +16,7 @@
 #include "nj2me/nj_app.h"
 #include "nj2me/nj_zip.h"
 #include "nj2me/nj_gfx.h"
+#include "nj2me/nj_detect.h"
 #include "nj2me/nj_codec.h"
 #include "nj2me/nj_avcodec.h"
 #include "nj2me/nj_device.h"
@@ -447,6 +448,8 @@ enum {
 #include "nj_render_fields.def"
 #undef NJ_RENDER_FIELD
 #endif
+    NJ_HF_VEC_DATA,     /* java/util/Vector.elementData [Ljava/lang/Object; */
+    NJ_HF_VEC_COUNT,    /* java/util/Vector.elementCount I */
     NJ_HF_BAIS_BUF,     /* java/io/ByteArrayInputStream.buf   [B */
     NJ_HF_BAIS_POS,     /* java/io/ByteArrayInputStream.pos   I  */
     NJ_HF_BAIS_COUNT,   /* java/io/ByteArrayInputStream.count I  */
@@ -512,6 +515,13 @@ typedef struct nj_cheat_table {
     int            count;
     nj_cheat_patch patch[NJ_CHEAT_MAX_CODES];
 } nj_cheat_table;
+
+enum {
+    NJ_GAME_PRESENT_INVALID, /* no baseline for the current displayable */
+    NJ_GAME_PRESENT_READY,   /* the port has the complete logical screen */
+    NJ_GAME_PRESENT_RECT,    /* only the recorded rectangle may have changed */
+    NJ_GAME_PRESENT_FULL     /* pending writes require a full present */
+};
 
 struct nj_vm {
     nj_heap heap;
@@ -732,6 +742,7 @@ struct nj_vm {
      * MIDlet listens, so a program with no sensors never pays for it.
      */
     nj_ref     sensor_conns;
+    nj_ref     sensor_units;   /* canonical JSR 256 Unit objects */
 
     /*
      * The Bluetooth jobs an inquiry or a service search is waiting on, held
@@ -788,8 +799,6 @@ struct nj_vm {
     void       *frame_hook_ud;
     int         in_frame_hook;  /* re-entrancy guard: the hook may call back in */
     int         in_call_pump;   /* re-entrancy guard: a blocked C call is pumping */
-    nj_u2       pump_quanta;
-    nj_s8       pump_clock_ms;
     /*
      * Set only around nj_vm_save_file_boundary(): the port asks for a snapshot
      * from the frame hook, so the hook re-entrancy guard is expected and a
@@ -797,6 +806,10 @@ struct nj_vm {
      * save_threads).
      */
     int         boundary_save;
+
+    /* Host pacing only. Never part of a Java snapshot. */
+    nj_s8       pump_clock_ms;
+    nj_u2       pump_quanta;
 
     /* seeded identity hash */
     nj_u4      hash_seed;
@@ -835,6 +848,7 @@ struct nj_vm {
     } render_quality;
     struct nj_hd_store *hd_store; /* presentation-only companions to logical images */
     void *m3g_hd_state;          /* M3G physical depth and temporal resources */
+    void *siemens_state;         /* Siemens io.File open host handles */
     nj_u1        *screen_pixels;  /* the framebuffer itself, host-allocated */
     nj_u4         midp_flags;     /* NJ_MIDP_* capability bits             */
     nj_u1         repaint_pending;
@@ -868,6 +882,12 @@ struct nj_vm {
     nj_u1         app_painted;
     /* ... and that it painted THIS frame: the frame hook ages the silence. */
     nj_u1         app_painted_frame;
+    /* Host presentation history. No Java references or snapshot state. */
+    struct {
+        nj_u4 producer, gc;
+        int left, top, right, bottom;
+        nj_u1 state;
+    } game_present;
     /*
      * The application's own painting cadence, in frames: the gap it left
      * between its last two paints (1 while that is still unknown).  The runner
@@ -1126,6 +1146,7 @@ struct nj_vm {
 /* Presentation-only allocations carry weak references into the Java arena. */
 void nj_midp_hd_collect(nj_vm *vm);
 void nj_midp_hd_dispose(nj_vm *vm);
+void nj_siemens_dispose(nj_vm *vm);
 void nj_m3g_hd_collect(nj_vm *vm);
 void nj_m3g_hd_dispose(nj_vm *vm);
 
@@ -1309,6 +1330,8 @@ void      nj_gc_unregister_root(nj_vm *vm, nj_ref *slot);
 nj_class *nj_class_load(nj_vm *vm, const char *internal_name, const nj_u1 *bytes, nj_u4 len);
 nj_class *nj_class_find(nj_vm *vm, const char *internal_name);
 nj_class *nj_class_resolve(nj_vm *vm, const char *internal_name); /* load if needed */
+/* Replace the built-in Nokia FullCanvas when the opened JAR carries its Moto FullCn variant. */
+void nj_class_apply_app_override(nj_vm *vm);
 /*
  * The java.lang.Class mirror for a named class, created on first use.  A
  * class literal (ldc of CONSTANT_Class), Object.getClass() and
@@ -1608,16 +1631,6 @@ void       nj_vm_stop(nj_vm *vm, nj_s4 exit_code);
 /* ------------------------------------------------------------------ */
 /* Detected canvases (nj_detect.c)                                     */
 /* ------------------------------------------------------------------ */
-/*
- * Turn the box a port detected a MIDlet painting into the screen size that box
- * most likely is, or refuse when it is not a screen anybody makes.  See
- * src/core/nj_detect.c for why a port wants this at all: a port that crops to
- * the raw box zooms a game into a strip of itself when the game only ever
- * touched part of its canvas.  Returns 1 and writes the box to use, centred on
- * the detected one, or 0 when the caller should keep watching.
- */
-int        nj_detect_snap(int bx, int by, int bw, int bh, int cw, int ch,
-                          int *ox, int *oy, int *ow, int *oh);
 void       nj_vm_stop_reason(nj_vm *vm, nj_s4 exit_code, const char *why);
 nj_status  nj_vm_monitor_wait(nj_vm *vm, nj_thread *t, nj_ref obj, nj_s8 timeout_ms);
 int        nj_vm_monitor_notify(nj_vm *vm, nj_ref obj, int all);

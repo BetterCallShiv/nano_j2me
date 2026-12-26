@@ -147,7 +147,8 @@ static int restore_native_object(nj_vm *vm, nj_ref object, nj_u4 offset, void *u
 #define NJ_SV_MEDIA_PLAYERS       5u
 #define NJ_SV_SENSOR_CONNS        6u
 #define NJ_SV_BT_JOBS             7u
-#define NJ_SV_COUNT               8u
+#define NJ_SV_SENSOR_UNITS        8u
+#define NJ_SV_COUNT               9u
 
 /* Thread-held refs (NJ_SR_THREAD). */
 #define NJ_ST_OBJ          0u
@@ -402,7 +403,35 @@ static nj_u4 hash_u32(nj_u4 h, nj_u4 v)
     return hash_bytes(h, b, 4u);
 }
 
-static nj_u4 class_abi_hash(nj_u4 h, nj_class *c)
+/* New standard methods are appended to builtin method tables so older
+ * snapshots retain their exact field layout and method indices (JSR 256 added
+ * overloads to five sensor tables, and JSR 75 added isOpen/totalSize/usedSize
+ * to FileConnection). Only these known prefixes are eligible, and the saved
+ * ABI hash still has to match. */
+static int legacy_method_prefix(const nj_class *c, nj_u2 saved)
+{
+    if (c->data || !c->name) return 0;
+    if (saved == 6 && c->method_count == 8)
+        return strcmp(c->name, "javax/microedition/sensor/ChannelInfo") == 0 ||
+               strcmp(c->name, "javax/microedition/sensor/ChannelInfoImpl") == 0;
+    if (saved == 13 && c->method_count == 14)
+        return strcmp(c->name, "javax/microedition/sensor/SensorInfo") == 0 ||
+               strcmp(c->name, "javax/microedition/sensor/SensorInfoImpl") == 0;
+    if (saved == 29 && c->method_count == 32)
+        return strcmp(c->name, "javax/microedition/io/file/FileConnection") == 0;
+    if (saved == 15 && c->method_count == 16)
+        return strcmp(c->name, "javax/microedition/lcdui/Image") == 0;
+    if (saved == 3 && c->method_count == 4)
+        return strcmp(c->name, "com/vodafone/v10/sound/SoundPlayer") == 0;
+    if (saved == 1 && c->method_count == 2)
+        return strcmp(c->name, "com/mot/iden/multimedia/Vibrator") == 0;
+    if (saved == 64 && c->method_count == 70)
+        return strcmp(c->name, "javax/microedition/lcdui/Graphics") == 0;
+    return saved == 5 && c->method_count == 8 &&
+           strcmp(c->name, "javax/microedition/sensor/MeasurementRange") == 0;
+}
+
+static nj_u4 class_abi_hash(nj_u4 h, nj_class *c, nj_u2 methods)
 {
     nj_u2 i;
 
@@ -412,7 +441,7 @@ static nj_u4 class_abi_hash(nj_u4 h, nj_class *c)
     h = hash_str(h, c->name);
     h = hash_u32(h, c->instance_size);
     h = hash_u32(h, c->field_count);
-    h = hash_u32(h, c->method_count);
+    h = hash_u32(h, methods);
     h = hash_u32(h, c->is_array);
     for (i = 0u; i < c->field_count; i++) {
         nj_field *fd = &c->fields[i];
@@ -421,7 +450,7 @@ static nj_u4 class_abi_hash(nj_u4 h, nj_class *c)
         h = hash_u32(h, ((nj_u4)fd->flags << 16) | fd->offset);
         h = hash_u32(h, ((nj_u4)fd->ptype << 8) | fd->width);
     }
-    for (i = 0u; i < c->method_count; i++) {
+    for (i = 0u; i < methods; i++) {
         nj_method *m = &c->methods[i];
         h = hash_str(h, m->name);
         h = hash_str(h, m->desc);
@@ -949,6 +978,7 @@ static int save_records_a(nj_vm *vm, nj_swriter *w)
         case NJ_SV_THREAD_GROUP:        r = vm->thread_group; break;
         case NJ_SV_MEDIA_PLAYERS:       r = vm->media_players; break;
         case NJ_SV_SENSOR_CONNS:        r = vm->sensor_conns; break;
+        case NJ_SV_SENSOR_UNITS:        r = vm->sensor_units; break;
         case NJ_SV_BT_JOBS:             r = vm->bt_jobs; break;
         default: break;
         }
@@ -1342,7 +1372,7 @@ static int save_blob(nj_vm *vm, nj_swriter *w)
          * program actually asks for it.
          */
         if (c && c->state >= NJ_CLASS_LINKED) {
-            abi = class_abi_hash(abi, c);
+            abi = class_abi_hash(abi, c, c->method_count);
         }
     }
     arena_crc = nj_crc32(vm->heap.base, image_len, 0u);
@@ -1460,6 +1490,16 @@ static int save_blob(nj_vm *vm, nj_swriter *w)
     return (w->err) ? NJ_ERR : NJ_OK;
 }
 
+static void save_reset_game_present(nj_vm *vm)
+{
+    /* Preserve pending writes and rebuild the baseline after a snapshot. */
+    if (vm->game_present.state == NJ_GAME_PRESENT_RECT) {
+        vm->game_present.state = NJ_GAME_PRESENT_FULL;
+    } else if (vm->game_present.state == NJ_GAME_PRESENT_READY) {
+        vm->game_present.state = NJ_GAME_PRESENT_INVALID;
+    }
+}
+
 int nj_vm_save(nj_vm *vm, FILE *f)
 {
     nj_swriter w;
@@ -1481,6 +1521,7 @@ int nj_vm_save(nj_vm *vm, FILE *f)
     if (fflush(f) != 0) {
         return NJ_ERR;
     }
+    save_reset_game_present(vm);
     return NJ_OK;
 }
 
@@ -1532,6 +1573,7 @@ int nj_vm_save_mem(nj_vm *vm, nj_u1 **out_blob, nj_size *out_size)
     put_u32(w.buf + NJ_SAVE_HDR_LEN_OFF, w.len);
     *out_blob = w.buf;
     *out_size = w.len;
+    save_reset_game_present(vm);
     return NJ_OK;
 }
 
@@ -1795,6 +1837,7 @@ static void reset_refs(nj_vm *vm)
     vm->media_players = NULL;
     vm->pcm_owner = NULL;
     vm->sensor_conns = NULL;
+    vm->sensor_units = NULL;
     vm->bt_jobs = NULL;
     for (i = 0u; i < vm->ninterned; i += 1u) {
         vm->interned[i] = NULL;
@@ -1844,6 +1887,7 @@ static int apply_recordsA(nj_vm *vm, nj_sreader *r,
             case NJ_SV_THREAD_GROUP:        vm->thread_group = ref_at(vm, v); break;
             case NJ_SV_MEDIA_PLAYERS:       vm->media_players = ref_at(vm, v); break;
             case NJ_SV_SENSOR_CONNS:        vm->sensor_conns = ref_at(vm, v); break;
+            case NJ_SV_SENSOR_UNITS:        vm->sensor_units = ref_at(vm, v); break;
             case NJ_SV_BT_JOBS:             vm->bt_jobs = ref_at(vm, v); break;
             default: return 0;
             }
@@ -2187,7 +2231,8 @@ static int nj_load_blob(nj_vm *vm, const nj_u1 *blob, nj_size buffer_len,
             nj_u2 grow = 0u;
 
             if (map[i]->field_count != fcount ||
-                map[i]->method_count != mcount ||
+                (map[i]->method_count != mcount &&
+                 !legacy_method_prefix(map[i], mcount)) ||
                 (nj_u2)map[i]->is_array != is_arr) {
                 if (getenv("NJ_SAVE_DEBUG")) {
                     fprintf(stderr, "  class %s: saved inst=%u f=%u m=%u arr=%u"
@@ -2239,7 +2284,7 @@ static int nj_load_blob(nj_vm *vm, const nj_u1 *blob, nj_size buffer_len,
             }
             if (cstate[i] >= NJ_CLASS_LINKED) {
                 h = (grow != 0u) ? class_abi_hash_legacy(h, map[i], grow)
-                                 : class_abi_hash(h, map[i]);
+                                 : class_abi_hash(h, map[i], mcount);
             }
         }
         if (h != abi) {
@@ -2310,6 +2355,7 @@ static int nj_load_blob(nj_vm *vm, const nj_u1 *blob, nj_size buffer_len,
     vm->heap_capacity = new_capacity;
     installed = 1;
     nj_midp_hd_dispose(vm);
+    nj_siemens_dispose(vm);
     /*
      * The memo tables and the fresh VM's own refs point into the heap that was
      * just replaced, so they go now - BEFORE anything is restored from the
@@ -2683,6 +2729,7 @@ static int nj_load_blob(nj_vm *vm, const nj_u1 *blob, nj_size buffer_len,
     vm->m3g_deep_tracks = 1u;
     vm->app_painted = 0u;
     vm->app_painted_frame = 0u;
+    vm->game_present.state = NJ_GAME_PRESENT_INVALID;
     vm->fresh_paint = 0u;
     vm->fresh_paint_ref = 0;
     vm->show_pending = 0u;

@@ -8,6 +8,7 @@
  * No test calls the new dispatch helper or manufactures queue/cadence state.
  */
 #include "nj2me/nj.h"
+#include "nj2me/nj_port_headless.h"
 #include "nj_internal.h"
 #include "nj_midp.h"
 
@@ -39,7 +40,8 @@ typedef struct fixture {
     nj_port port;
     nj_vm *vm;
     nj_ref display, form, from_paint, graphics;
-    int queue_in_paint;
+    int queue_in_paint, timer_in_paint;
+    int key_pending, painted_key;
     nj_field *id, *mode, *payload;
     void (*present)(void *, int, int, int, int);
     int runs[8], depth, max_depth;
@@ -137,12 +139,32 @@ static nj_u4 screen_color(nj_u4 color)
     return nj_surface_get(&s, 0, 0);
 }
 
+NJ_NATIVE_FN(press_fixture)
+{
+    active->key_pending = NJ_ARG_INT(args, 0);
+    return NJ_OK;
+}
+
 NJ_NATIVE_FN(paint_fixture)
 {
+    active->painted_key = active->key_pending;
+    active->key_pending = 0;
     active->paints++;
     event(EV_PAINT);
     active->graphics = NJ_ARG_REF(args, 0);
     fill(active->graphics, active->paint_color);
+    if (active->timer_in_paint) {
+        /* Model a timer callback running at a quantum boundary inside a
+         * pump paint. Only the callback flag is simulated. */
+        nj_u1 saved = vm->cur->in_timer_cb;
+        int paints = active->paints;
+        active->timer_in_paint = 0;
+        vm->cur->in_timer_cb = 1;
+        (void)call(NJ_THIS(args), NJ_C_CANVAS, "repaint", "()V", NULL, NULL);
+        vm->cur->in_timer_cb = saved;
+        CHECK(active->paints == paints);
+        CHECK(vm->repaint_pending != 0);
+    }
     if (active->queue_in_paint) {
         active->queue_in_paint = 0;
         (void)call(NJ_THIS(args), NJ_C_CANVAS, "repaint", "()V", NULL, NULL);
@@ -216,13 +238,14 @@ static int begin_render(fixture *f, const char *name, int render_scale, int rend
     };
     static const nj_builtin_method run[] = { { "run", "()V", NJ_ACC_PUBLIC } };
     static const nj_builtin_method paint[] = {
-        { "paint", "(" D_GRAPHICS ")V", NJ_ACC_PUBLIC }
+        { "paint", "(" D_GRAPHICS ")V", NJ_ACC_PUBLIC },
+        { "keyPressed", "(I)V", NJ_ACC_PUBLIC }
     };
     static const nj_builtin_class runnable = {
         C_RUN, "java/lang/Object", NJ_ACC_PUBLIC, fields, 3u, run, 1u
     };
     static const nj_builtin_class canvas = {
-        C_CANVAS, NJ_C_CANVAS, NJ_ACC_PUBLIC, NULL, 0u, paint, 1u
+        C_CANVAS, NJ_C_CANVAS, NJ_ACC_PUBLIC, NULL, 0u, paint, 2u
     };
     nj_class *c;
     memset(f, 0, sizeof(*f));
@@ -244,7 +267,10 @@ static int begin_render(fixture *f, const char *name, int render_scale, int rend
     if (c) { c->methods[0].native = run_fixture; }
     c = nj_class_create_builtin(f->vm, &canvas);
     CHECK(c != NULL);
-    if (c) { c->methods[0].native = paint_fixture; }
+    if (c) {
+        c->methods[0].native = paint_fixture;
+        c->methods[1].native = press_fixture;
+    }
     f->id = nj_field_lookup(f->vm, C_RUN, "id", "I", 0);
     f->mode = nj_field_lookup(f->vm, C_RUN, "mode", "I", 0);
     f->payload = nj_field_lookup(f->vm, C_RUN, "payload", "[I", 0);
@@ -404,6 +430,31 @@ static void test_paint_and_present_order(void)
     CHECK(count_events(1) == 1);
     CHECK(f.presented_pixel == screen_color(BLUE));
     CHECK(f.runs[1] == 2);
+    end(&f);
+}
+
+static void test_timer_repaint_during_paint(void)
+{
+    fixture f;
+    nj_ref c;
+    int paints;
+    if (!begin(&f, "timer repaint waits for a frame-pump paint")) { return; }
+    c = canvas(0);
+    frame();
+    paints = f.paints;
+    f.timer_in_paint = 1;
+    (void)call(c, NJ_C_CANVAS, "repaint", "()V", NULL, NULL);
+    frame();
+    CHECK(f.paints == paints + 1);
+    CHECK(f.vm->repaint_pending != 0);
+    frame();
+    CHECK(f.paints == paints + 2);
+    CHECK(!f.vm->repaint_pending);
+    /* With no paint active a timer still gets synchronous delivery. */
+    f.vm->cur->in_timer_cb = 1;
+    (void)call(c, NJ_C_CANVAS, "repaint", "()V", NULL, NULL);
+    f.vm->cur->in_timer_cb = 0;
+    CHECK(f.paints == paints + 3);
     end(&f);
 }
 
@@ -595,6 +646,53 @@ static nj_ref result_form(void)
     return form;
 }
 
+/* Some games transfer a key from keyPressed() to the game loop inside
+ * paint(), clearing the latch on each paint. An intervening runner paint
+ * consumes the key before the game's own serviceRepaints() can read it. */
+static void test_canvas_input_cadence(void)
+{
+    fixture f;
+    nj_ref c;
+    int paints, key;
+    if (!begin(&f, "input between synchronous Canvas paints")) return;
+    c = canvas(0);
+    frame();
+    CHECK(call(c, NJ_C_CANVAS, "repaint", "()V", NULL, NULL));
+    CHECK(call(c, NJ_C_CANVAS, "serviceRepaints", "()V", NULL, NULL));
+    frame();
+    paints = f.paints;
+    CHECK(nj_midp_key(f.vm, NJ_KEY_FIRE, 1));
+    key = f.key_pending;
+    CHECK(key != 0);
+    CHECK(!f.vm->repaint_pending);
+    CHECK(nj_midp_key_repeat(f.vm, NJ_KEY_FIRE));
+    CHECK(!f.vm->repaint_pending);
+    CHECK(nj_midp_key(f.vm, NJ_KEY_FIRE, 0));
+    CHECK(!f.vm->repaint_pending);
+    CHECK(nj_midp_pointer(f.vm, 2, 3, NJ_POINTER_DOWN));
+    CHECK(nj_midp_pointer(f.vm, 5, 6, NJ_POINTER_MOVE));
+    CHECK(nj_midp_pointer(f.vm, 5, 6, NJ_POINTER_UP));
+    CHECK(!f.vm->repaint_pending);
+    frame();
+    CHECK(f.paints == paints && f.key_pending == key);
+
+    CHECK(call(c, NJ_C_CANVAS, "repaint", "()V", NULL, NULL));
+    CHECK(nj_midp_key(f.vm, NJ_KEY_FIRE, 0));
+    CHECK(f.vm->repaint_pending); /* input must preserve an explicit request */
+    CHECK(call(c, NJ_C_CANVAS, "serviceRepaints", "()V", NULL, NULL));
+    CHECK(f.paints == paints + 1 && f.painted_key == key);
+    frame();
+
+    /* Stop servicing paints. The runner must take over after the normal gap. */
+    frame();
+    frame();
+    CHECK(nj_midp_key(f.vm, NJ_KEY_FIRE, 1));
+    CHECK(f.vm->repaint_pending);
+    frame();
+    CHECK(f.painted_key == key);
+    end(&f);
+}
+
 static void test_period255_and_form(void)
 {
     fixture f;
@@ -640,12 +738,14 @@ int main(void)
     test_fifo_and_duplicates();
     test_flush_and_self_requeue();
     test_paint_and_present_order();
+    test_timer_repaint_during_paint();
     test_enqueue_from_paint();
     test_coalesced_service();
     test_nested_frame();
     test_gc_receiver();
     test_exception_tail();
     test_bounded_queue();
+    test_canvas_input_cadence();
     test_period255_and_form();
     printf("display_serially: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

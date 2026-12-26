@@ -42,6 +42,7 @@
  * Exit code 0 on PASS, non-zero otherwise.
  */
 #include "nj2me/nj.h"
+#include "nj2me/nj_port_headless.h"
 #include "nj2me/nj_avcodec.h"
 #include "nj2me/nj_avcodec.h"
 
@@ -270,6 +271,127 @@ static nj_ref dis_over(nj_vm *vm, nj_ref in)
     a[0] = vref(in);
     return construct(vm, DIS, "(Ljava/io/InputStream;)V", a,
                      "DataInputStream(InputStream)");
+}
+
+static void test_fixed_data_input(nj_vm *vm)
+{
+    static const nj_u1 bytes[] = {
+        0x99, 0x80, 0xab, 0xcd, 0x89, 0xab, 0xcd, 0xef, 0x51, 0x62, 0x73, 0x84
+    };
+    nj_u4 roots = nj_root_mark(vm);
+    nj_ref data = nj_root(vm, nj_byte_array_new(vm, sizeof(bytes)));
+    nj_value a[3], result;
+    nj_ref in, stream;
+    nj_u8 native_calls;
+
+    OK(data != NULL);
+    if (!data) goto done;
+    memcpy(nj_array_data(data), bytes, sizeof(bytes));
+    a[0] = vref(data);
+    a[1] = vint(1);
+    a[2] = vint(10);
+    in = nj_root(vm, construct(vm, BAIS, "([BII)V", a, "bounded fixed input"));
+    if (!in) goto done;
+    stream = nj_root(vm, dis_over(vm, in));
+    OK(stream != NULL);
+    if (!stream) goto done;
+
+    /* Bind the underlying read() once before checking the native-call count. */
+    OK(nj_call_int(vm, in, BAIS, "read", "()I", NULL) == 0x80);
+    OK(nj_call(vm, in, BAIS, "reset", "()V", NULL, NULL) == NJ_OK);
+    native_calls = vm->native_calls;
+    OK(nj_call_int(vm, stream, DIS, "readByte", "()B", NULL) == -128);
+    OK(nj_call_int(vm, stream, DIS, "readShort", "()S", NULL) == -21555);
+    OK((nj_u4)nj_call_int(vm, stream, DIS, "readInt", "()I", NULL) == 0x89abcdefu);
+    OK(vm->native_calls == native_calls + 3u);
+    OK(nj_call_int(vm, in, BAIS, "available", "()I", NULL) == 3);
+
+    a[0] = vint(16);
+    OK(nj_call(vm, stream, DIS, "mark", "(I)V", a, NULL) == NJ_OK);
+    OK(nj_call(vm, stream, DIS, "readInt", "()I", NULL, &result) != NJ_OK);
+    OK(vm->exception && strcmp(nj_ref_class_name(vm->exception), "java/io/EOFException") == 0);
+    nj_clear_exception(vm);
+    OK(nj_call_int(vm, in, BAIS, "available", "()I", NULL) == 0);
+    OK(nj_call_int(vm, in, BAIS, "read", "()I", NULL) == -1); /* Outside window. */
+    OK(nj_call(vm, stream, DIS, "reset", "()V", NULL, NULL) == NJ_OK);
+    OK(nj_call_int(vm, stream, DIS, "readUnsignedShort", "()I", NULL) == 0x5162);
+    OK(nj_call_int(vm, stream, DIS, "readUnsignedByte", "()I", NULL) == 0x73);
+    clean(vm, "fixed DataInputStream reads");
+done:
+    nj_root_release(vm, roots);
+}
+
+static int fixed_input_reads, fixed_input_error_at;
+
+static nj_status fixed_input_override(nj_vm *vm, nj_thread *th,
+                                      nj_value *args, nj_value *ret)
+{
+    (void)th;
+    (void)args;
+    if (++fixed_input_reads == fixed_input_error_at) {
+        return nj_throw(vm, "java/io/IOException", "custom input failure");
+    }
+    ret->i = 0x40 + fixed_input_reads;
+    return NJ_OK;
+}
+
+static void test_fixed_data_input_overrides(nj_vm *vm)
+{
+    static const nj_builtin_method methods[] = { {"read", "()I", NJ_ACC_PUBLIC} };
+    static const nj_builtin_class subclass = {
+        "FixedInputOverride", BAIS, NJ_ACC_PUBLIC, NULL, 0u, methods, 1u
+    };
+    static const nj_u1 bytes[] = {0x12, 0x34, 0x56, 0x78};
+    nj_u4 roots = nj_root_mark(vm);
+    nj_class *cls = nj_class_create_builtin(vm, &subclass);
+    nj_ref data, in, stream;
+    nj_value a[1];
+    nj_method *builtin_read;
+    nj_native_fn original;
+
+    OK(cls != NULL && nj_class_link(vm, cls) == NJ_OK);
+    if (!cls) return;
+    cls->methods[0].native = fixed_input_override;
+    data = nj_root(vm, nj_byte_array_new(vm, sizeof(bytes)));
+    in = nj_root(vm, nj_object_new(vm, subclass.name));
+    OK(data != NULL && in != NULL);
+    if (!data || !in) goto done;
+    memcpy(nj_array_data(data), bytes, sizeof(bytes));
+    a[0] = vref(data);
+    OK(nj_call_special(vm, in, BAIS, "<init>", "([B)V", a, NULL) == NJ_OK);
+    stream = nj_root(vm, dis_over(vm, in));
+    OK(stream != NULL);
+    if (!stream) goto done;
+
+    fixed_input_reads = fixed_input_error_at = 0;
+    OK(nj_call_int(vm, stream, DIS, "readShort", "()S", NULL) == 0x4142);
+    OK(fixed_input_reads == 2);
+    fixed_input_reads = 0;
+    fixed_input_error_at = 3;
+    OK(nj_call(vm, stream, DIS, "readInt", "()I", NULL, NULL) != NJ_OK);
+    OK(vm->exception && strcmp(nj_ref_class_name(vm->exception), "java/io/IOException") == 0);
+    nj_clear_exception(vm);
+    OK(fixed_input_reads == 3);
+    OK(nj_call_int(vm, in, BAIS, "available", "()I", NULL) == (nj_s4)sizeof(bytes));
+
+    /* The exact class can also have a different native binding. */
+    in = nj_root(vm, bais_over(vm, bytes, sizeof(bytes)));
+    if (!in) goto done;
+    stream = nj_root(vm, dis_over(vm, in));
+    OK(stream != NULL);
+    builtin_read = nj_method_lookup(in->cls, "read", "()I");
+    OK(builtin_read != NULL);
+    if (!stream || !builtin_read) goto done;
+    original = builtin_read->native;
+    fixed_input_reads = fixed_input_error_at = 0;
+    builtin_read->native = fixed_input_override;
+    OK(nj_call_int(vm, stream, DIS, "readUnsignedShort", "()I", NULL) == 0x4142);
+    builtin_read->native = original;
+    OK(fixed_input_reads == 2);
+    OK(nj_call_int(vm, stream, DIS, "readUnsignedShort", "()I", NULL) == 0x1234);
+    clean(vm, "overridden fixed DataInputStream reads");
+done:
+    nj_root_release(vm, roots);
 }
 
 /* A missing JAR resource can be wrapped in DataInputStream.  Primitive
@@ -708,6 +830,7 @@ static void test_write_chars(nj_vm *vm)
 #define MEDIA_MGR "javax/microedition/media/Manager"
 #define PLAYER    "javax/microedition/media/Player"
 #define VOLUME    "javax/microedition/media/control/VolumeControl"
+#define STOPTIME  "javax/microedition/media/control/StopTimeControl"
 
 /*
  * Both of these were advertised with the wrong shape: setLevel was declared
@@ -720,7 +843,7 @@ static void test_media(nj_vm *vm)
 {
     nj_value a[2];
     nj_value ret;
-    nj_ref player, ctl, ctl2, uri;
+    nj_ref player, ctl, ctl2, uri, stopt, controls;
 
     uri = nj_string_new(vm, "tone://");
     OK_MSG(uri != NULL, "a tone locator can be built");
@@ -829,6 +952,81 @@ static void test_media(nj_vm *vm)
                    "(Ljava/lang/String;)Ljavax/microedition/media/Control;",
                    a, &ret) == NJ_OK && ret.r != NULL,
            "and so does the fully qualified tone control name");
+
+    /*
+     * StopTimeControl is part of every Player, with Long.MAX_VALUE meaning
+     * "no stop time".  A stop time scheduled at or before the playback
+     * position stops the Player from the next state update.
+     */
+    a[0] = vref(nj_string_new(vm, "StopTimeControl"));
+    ret.bits = 0u;
+    stopt = NULL;
+    OK_MSG(nj_call(vm, player, PLAYER, "getControl",
+                   "(Ljava/lang/String;)Ljavax/microedition/media/Control;",
+                   a, &ret) == NJ_OK && ret.r != NULL,
+           "every Player offers a StopTimeControl");
+    if (ret.r != NULL) {
+        stopt = ret.r;
+        ret.j = 0;
+        OK(nj_call(vm, stopt, STOPTIME, "getStopTime", "()J", NULL, &ret)
+           == NJ_OK);
+        OK_MSG(ret.j == (nj_s8)0x7fffffffffffffffLL,
+               "StopTimeControl starts at RESET, got %lld", (long long)ret.j);
+
+        a[0] = vlong(5000);
+        OK(nj_call(vm, stopt, STOPTIME, "setStopTime", "(J)V", a, NULL)
+           == NJ_OK);
+        ret.j = 0;
+        OK(nj_call(vm, stopt, STOPTIME, "getStopTime", "()J", NULL, &ret)
+           == NJ_OK);
+        OK_MSG(ret.j == 5000, "setStopTime sticks, got %lld", (long long)ret.j);
+
+        a[0] = vlong(-1);
+        if (nj_call(vm, stopt, STOPTIME, "setStopTime", "(J)V", a, NULL)
+            == NJ_OK) {
+            g_fail++;
+            fprintf(stderr, "FAIL setStopTime(-1) was accepted\n");
+        } else {
+            g_pass++;
+            nj_clear_exception(vm);
+        }
+    }
+
+    ret.bits = 0u;
+    controls = NULL;
+    OK(nj_call(vm, player, PLAYER, "getControls",
+               "()[Ljavax/microedition/media/Control;", NULL, &ret) == NJ_OK);
+    controls = ret.r;
+    OK_MSG(controls != NULL && nj_array_length(controls) == 3u,
+           "a tone Player lists Tone, Volume, and StopTime controls");
+    if (controls != NULL) {
+        nj_u4 i, have_stop = 0u;
+        for (i = 0u; i < nj_array_length(controls); i++) {
+            nj_ref c = nj_array_get_ref(controls, i);
+            const char *cn = c ? nj_ref_class_name(c) : NULL;
+            if (cn && strstr(cn, "StopTimeControl")) {
+                have_stop++;
+            }
+        }
+        OK_MSG(have_stop == 1u, "and the StopTimeControl is in getControls()");
+    }
+
+    /* Reaching the stop time has to stop a playing Player. */
+    (void)nj_call(vm, player, PLAYER, "realize", "()V", NULL, NULL);
+    (void)nj_call(vm, player, PLAYER, "prefetch", "()V", NULL, NULL);
+    if (stopt != NULL &&
+        nj_call(vm, player, PLAYER, "start", "()V", NULL, NULL) == NJ_OK) {
+        a[0] = vlong(0);
+        OK(nj_call(vm, stopt, STOPTIME, "setStopTime", "(J)V", a, NULL)
+           == NJ_OK);
+        a[0] = vlong(1000);
+        ret.bits = 0u;
+        (void)nj_call(vm, player, PLAYER, "setMediaTime", "(J)J", a, &ret);
+        OK_MSG(nj_call_int(vm, player, PLAYER, "getState", "()I", NULL) == 300,
+               "setStopTime stops the Player once media time passes it");
+    } else {
+        nj_clear_exception(vm);
+    }
     clean(vm, "Controllable");
     clean(vm, "media controls");
 }
@@ -3490,22 +3688,24 @@ static void test_video_control_mp4v(nj_vm *vm)
         OK_MSG(nonzero != 0u, "the snapshot is not a black frame");
     }
 
-    /* getControls() lists VolumeControl and VideoControl for a movie. */
+    /* getControls() lists VolumeControl, VideoControl and StopTimeControl. */
     ret.bits = 0u;
     st = nj_call(vm, player, PLAYER, "getControls",
                  "()[Ljavax/microedition/media/Control;", NULL, &ret);
-    OK_MSG(st == NJ_OK && ret.r != 0 && nj_array_length(ret.r) == 2u,
-           "a video Player reports two controls");
+    OK_MSG(st == NJ_OK && ret.r != 0 && nj_array_length(ret.r) == 3u,
+           "a video Player reports three controls");
     if (st == NJ_OK && ret.r != 0) {
-        nj_u4 i, have_video = 0u;
+        nj_u4 i, have_video = 0u, have_stop = 0u;
 
         for (i = 0u; i < nj_array_length(ret.r); i++) {
             nj_ref c = nj_array_get_ref(ret.r, i);
             const char *cn = c ? nj_ref_class_name(c) : NULL;
 
             if (cn && strstr(cn, "VideoControl")) { have_video++; }
+            if (cn && strstr(cn, "StopTimeControl")) { have_stop++; }
         }
         OK_MSG(have_video == 1u, "one of them is the VideoControl");
+        OK_MSG(have_stop == 1u, "and one is the StopTimeControl");
     }
 
     /* A stopped Player must not keep consuming samples. */
@@ -5808,6 +6008,8 @@ int main(void)
     /* Last, because it allocates into the shared VM and a heap-pressure
      * test above expects the heap to be where it left it. */
     test_bais_range(vm);
+    test_fixed_data_input(vm);
+    test_fixed_data_input_overrides(vm);
     test_write_utf_length(vm);
     /* Keep the allocating radix matrix after all prior heap-pressure cases. */
     test_integer_radix(vm);

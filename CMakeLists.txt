@@ -17,7 +17,7 @@
 #  built and is what the tests use).
 # =====================================================================
 cmake_minimum_required(VERSION 3.16)
-project(nano_j2me VERSION 0.6.3 LANGUAGES C)
+project(nano_j2me VERSION 0.6.4 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -103,6 +103,9 @@ set(NJ_ENABLE_PNG   1 CACHE STRING "Built-in PNG decoder")
 # GIF is a MIDP 1.0 requirement and 34 corpus titles ship one, but a port whose
 # platform decodes it (Android's BitmapFactory) can leave it out.
 set(NJ_ENABLE_GIF   1 CACHE STRING "Built-in GIF decoder")
+# BMP is not a MIDP format, but corpus games ship Windows BMP artwork with a
+# .png/.bmp name; the built-in decoder is small and lets them draw it.
+set(NJ_ENABLE_BMP   1 CACHE STRING "Built-in BMP decoder")
 # DEFLATE: every compressed JAR entry and every PNG IDAT goes through it.  A
 # port with zlib of its own implements nj_port.inflate_raw/nj_port.inflate and
 # turns this off; a build with it off can still open a JAR of stored entries.
@@ -142,6 +145,19 @@ if(NOT NJ_ENABLE_GFX_ACCEL MATCHES "^[01]$")
 endif()
 set(NJ_ENABLE_M3G 1 CACHE STRING "Build JSR 184 (Mobile 3D Graphics)")
 set(NJ_M3G_FAST_PATHS 1 CACHE STRING "Specialize common M3G raster/clip paths (no persistent RAM)")
+set(NJ_M3G_FAST_DEPTH 0 CACHE STRING "Use single-precision setup and integer stepping for sloped software depth planes")
+if(NOT NJ_M3G_FAST_DEPTH MATCHES "^[01]$")
+  message(FATAL_ERROR "NJ_M3G_FAST_DEPTH must be 0 or 1")
+endif()
+set(NJ_M3G_FAST_TEXTURES 0 CACHE STRING "Approximate eligible M3G texture spans with blockwise nearest sampling")
+if(NOT NJ_M3G_FAST_TEXTURES MATCHES "^[01]$")
+  message(FATAL_ERROR "NJ_M3G_FAST_TEXTURES must be 0 or 1")
+endif()
+set(NJ_M3G_FIXED_SPANS "AUTO" CACHE STRING "Use fixed-point M3G spans on soft-float targets (AUTO, 0 or 1)")
+set_property(CACHE NJ_M3G_FIXED_SPANS PROPERTY STRINGS AUTO 0 1)
+if(NOT NJ_M3G_FIXED_SPANS MATCHES "^(AUTO|0|1)$")
+  message(FATAL_ERROR "NJ_M3G_FIXED_SPANS must be AUTO, 0 or 1")
+endif()
 set(NJ_ENABLE_MASCOT 1 CACHE STRING "Build Mascot Capsule Micro3D v3")
 set(NJ_ENABLE_FLOAT 1 CACHE STRING "libm transcendentals for java.lang.Math")
 # The rest of the switches nj_config.h documents.  These used to be reachable
@@ -214,6 +230,12 @@ set(NJ_JIT_MIN_METHOD_BYTECODES 10 CACHE STRING "Skip JIT probing for methods sh
 set(NJ_JIT_STATS 1 CACHE STRING "Collect batched JIT execution counters")
 set(NJ_JIT_DETAILED_STATS 0 CACHE STRING "Collect probe reasons and execution-weighted block lengths")
 set(NJ_JIT_RV32_REG_CACHE 1 CACHE STRING "Reuse RV32 temporary register values within leaf blocks")
+set(NJ_JIT_RV32_CHAIN 1 CACHE STRING "Tail-link RV32 blocks across split bytecode loops")
+set(NJ_JIT_RV32_LOOP_REGS "AUTO" CACHE STRING "RV32 loop register mapping: AUTO follows REG_CACHE, or 0/1")
+set_property(CACHE NJ_JIT_RV32_LOOP_REGS PROPERTY STRINGS AUTO 0 1)
+if(NOT NJ_JIT_RV32_LOOP_REGS MATCHES "^(AUTO|0|1)$")
+  message(FATAL_ERROR "NJ_JIT_RV32_LOOP_REGS must be AUTO, 0, or 1")
+endif()
 set(NJ_JIT_HOT_THRESHOLD 8 CACHE STRING "Hits before compiling a bytecode block")
 set(NJ_JIT_MAX_BLOCK_INSNS 64 CACHE STRING "Maximum bytecodes per native block")
 set(NJ_JIT_MAX_CODE_BYTES 2048 CACHE STRING "Maximum native bytes per block")
@@ -268,6 +290,7 @@ set(NJ_SOURCES
   src/midp/nj_lib_pim.c
   src/midp/nj_lib_samsung.c
   src/midp/nj_lib_siemens.c
+  src/midp/nj_lib_rim.c
   src/midp/nj_lib_sprint.c
   src/midp/nj_lib_immersion.c
   src/midp/nj_lib_pki.c
@@ -311,6 +334,7 @@ set(NJ_SOURCES
   src/gfx/nj_jpeg.c
   src/gfx/nj_codec.c
   src/gfx/nj_gif.c
+  src/gfx/nj_bmp.c
   # ---- compression ----
   src/zip/nj_inflate.c
   src/zip/nj_zip.c
@@ -403,11 +427,14 @@ target_compile_definitions(nj2me PUBLIC
   NJ_JIT_STATS=${NJ_JIT_STATS}
   NJ_JIT_DETAILED_STATS=${NJ_JIT_DETAILED_STATS}
   NJ_JIT_RV32_REG_CACHE=${NJ_JIT_RV32_REG_CACHE}
+  NJ_JIT_RV32_CHAIN=${NJ_JIT_RV32_CHAIN}
   NJ_JIT_HOT_THRESHOLD=${NJ_JIT_HOT_THRESHOLD}
   NJ_JIT_MAX_BLOCK_INSNS=${NJ_JIT_MAX_BLOCK_INSNS}
   NJ_JIT_MAX_CODE_BYTES=${NJ_JIT_MAX_CODE_BYTES}
   NJ_ENABLE_GFX_ACCEL=${NJ_ENABLE_GFX_ACCEL}
   NJ_M3G_FAST_PATHS=${NJ_M3G_FAST_PATHS}
+  NJ_M3G_FAST_DEPTH=${NJ_M3G_FAST_DEPTH}
+  NJ_M3G_FAST_TEXTURES=${NJ_M3G_FAST_TEXTURES}
   NJ_ENABLE_HOT_FIELDS=${NJ_ENABLE_HOT_FIELDS}
   NJ_FIELD_CACHE_SLOTS=${NJ_FIELD_CACHE_SLOTS}
   NJ_CLASS_CACHE_SLOTS=${NJ_CLASS_CACHE_SLOTS}
@@ -419,6 +446,7 @@ target_compile_definitions(nj2me PUBLIC
   NJ_ENABLE_FONT_CJK_AA=${NJ_ENABLE_FONT_CJK_AA}
   NJ_ENABLE_PNG=${NJ_ENABLE_PNG}
   NJ_ENABLE_GIF=${NJ_ENABLE_GIF}
+  NJ_ENABLE_BMP=${NJ_ENABLE_BMP}
   NJ_ENABLE_INFLATE=${NJ_ENABLE_INFLATE}
   NJ_ENABLE_WAV=${NJ_ENABLE_WAV}
   NJ_ENABLE_JPEG=${NJ_ENABLE_JPEG}
@@ -447,11 +475,15 @@ if(NOT NJ_ENABLE_SYSTEM_AMR STREQUAL "AUTO")
   target_compile_definitions(nj2me PUBLIC NJ_ENABLE_SYSTEM_AMR=${NJ_ENABLE_SYSTEM_AMR})
 endif()
 
-foreach(ext M A F D C)
+foreach(ext M A F D C LOOP_REGS)
   if(NOT NJ_JIT_RV32_${ext} STREQUAL "AUTO")
     target_compile_definitions(nj2me PUBLIC NJ_JIT_RV32_${ext}=${NJ_JIT_RV32_${ext}})
   endif()
 endforeach()
+
+if(NOT NJ_M3G_FIXED_SPANS STREQUAL "AUTO")
+  target_compile_definitions(nj2me PUBLIC NJ_M3G_FIXED_SPANS=${NJ_M3G_FIXED_SPANS})
+endif()
 
 foreach(ext FP SIMD LSE)
   if(NOT NJ_JIT_ARM64_${ext} STREQUAL "AUTO")
@@ -534,4 +566,5 @@ endif()
 
 message(STATUS "nano_j2me ${PROJECT_VERSION}: "
                "JPEG=${NJ_ENABLE_JPEG} PNG=${NJ_ENABLE_PNG} "
+               "GIF=${NJ_ENABLE_GIF} BMP=${NJ_ENABLE_BMP} "
                "pixfmt=${NJ_PIXFMT} tests=${NJ_BUILD_TESTS}")

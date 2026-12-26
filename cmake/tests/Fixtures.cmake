@@ -97,6 +97,7 @@ if(NJ_JAVAC)
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tools/make_m3gdemo_jar.sh
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tools/make_boxdemo_jar.sh
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tools/make_repaintdemo_jar.sh
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tools/make_slowpaint_jar.sh
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tools/make_yielddemo_jar.sh
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tools/make_flashdemo_jar.sh
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tools/make_alphademo_jar.sh
@@ -114,6 +115,7 @@ if(NJ_JAVAC)
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tools/make_classinit_jar.sh
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tools/make_sprint_jar.sh
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tools/make_texteditor_jar.sh
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tools/make_fullcn_jar.sh
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     COMMENT "keysdemo.jar, blockdemo.jar (input-effect fixtures)")
 endif()

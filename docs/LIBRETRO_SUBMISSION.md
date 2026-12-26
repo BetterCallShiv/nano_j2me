@@ -3,10 +3,11 @@
 The [library page](https://docs.libretro.com/library/nano_j2me/) and
 [core list entry](https://docs.libretro.com/guides/core-list/) are live.
 The [core info PR](https://github.com/libretro/libretro-super/pull/2204)
-is still open. Use the [release archives](https://github.com/lucinhu/nano_j2me/releases)
-for manual installation until Core Downloader availability is verified.
+was merged on 2026-12-24. Use the
+[release archives](https://github.com/lucinhu/nano_j2me/releases) for manual
+installation until Core Downloader availability is verified.
 
-See the [upstream status](#upstream-status-2026-12-20) for the current checks.
+See the [upstream status](#upstream-status-2026-12-25) for the current checks.
 The earlier checklists below describe their respective releases.
 Runtime code is MIT licensed. The built-in AMR numeric data use Apache-2.0
 and the bundled font data use SIL OFL 1.1.
@@ -64,7 +65,7 @@ paragraph predates the final release and is kept for history.
 The core identifier is `nano_j2me`; metadata uses `systemid = "j2me"`, matching
 existing J2ME metadata. Libraries use `nano_j2me_libretro.so`, `.dll` or `.dylib`.
 The Android CI template publishes the `_libretro_android.so` suffix. The source
-version is currently 0.6.3; refresh the metadata version whenever that changes.
+version is currently 0.6.4; refresh the metadata version whenever that changes.
 
 ## Readiness status, checked 2026-11-15
 
@@ -2392,7 +2393,7 @@ Both upstream PRs remain open; neither has been merged or accepted.
 
 The [current manual](libretro/nano_j2me.md) and source info file include JAD
 and device options. The [prepared snapshots](libretro/upstream/) now carry
-the v0.6.3 metadata and page. The fork branches and live library page remain
+the v0.6.4 metadata and page. The fork branches and live library page remain
 at the earlier v0.5.68 submission until they are updated upstream. Older
 builds accept only JARs.
 
@@ -2405,7 +2406,7 @@ builds accept only JARs.
   and [Pages deployment](https://github.com/libretro/docs/actions/runs/50511684472) succeeded.
   The upstream Markdown matched the [bundled page](libretro/upstream/nano_j2me.md)
   at that submission and documents all 19 option keys; the prepared bundle
-  now carries the v0.6.3 page.
+  now carries the v0.6.4 page.
 * [libretro-super #2204](https://github.com/libretro/libretro-super/pull/2204)
   remains open and mergeable at `c79b6434`. The single-file patch applies to
   master `c1bf9485`. The PR description links the published docs and asks
@@ -2422,3 +2423,22 @@ builds accept only JARs.
   and [Android arm64](https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/)
   nightly indexes had no matching core. Mirror setup, platform selection and
   distribution remain with upstream maintainers.
+
+## Upstream status (2026-12-25)
+
+* [libretro-super #2204](https://github.com/libretro/libretro-super/pull/2204)
+  was **merged** on 2026-12-24T16:15:20Z by LibretroAdmin. The merged
+  `dist/info/nano_j2me_libretro.info` on master has SHA-256
+  `6d3affcd691aa1d0fa847a109b7b689c19e830c6b8d173217aa8bdd5325082f2` and
+  carries `display_version = "0.5.68"`. The v0.6.4 metadata
+  currently in the source tree has SHA-256
+  `2d4ee148c75c4f3d5afe15d06c71dacf79e87c4875c0f44537034a4d60fc2857` and is
+  not yet reflected upstream.
+* The [library page](https://docs.libretro.com/library/nano_j2me/) and
+  [core list](https://docs.libretro.com/guides/core-list/) remain live.
+  Checked 2026-12-25: the Libretro buildbot nightly indexes for Linux and
+  Windows x86_64 still had no `nano_j2me` core, so Core Downloader
+  availability is not verified; use the release archives for manual install
+  until it is.
+* The core info PR record below was snapshotted at
+  `c79b6434902c4382f9bebac40ee465f249d7d48c` before the merge.

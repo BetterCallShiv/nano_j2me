@@ -282,6 +282,8 @@ static nj_field *fld(nj_vm *vm, const char *cls, const char *name,
 #define BAIS "java/io/ByteArrayInputStream"
 #define RS   "nano_j2me/ResourceStream"
 
+enum { BAIS_READ_METHOD = 2 }; /* read()I in bais_methods */
+
 NJFN(bais_init)
 {
     /* ByteArrayInputStream(byte[] buf) - ONE argument slot.  The null check
@@ -1075,21 +1077,87 @@ static nj_s4 dis_one(nj_vm *vm, nj_ref in)
     return c;
 }
 
+/* Only bypass read() for the exact builtin class with its original native
+ * already bound. A cold or replaced binding still goes through the VM. */
+static nj_status dis_bais_fixed(nj_vm *vm, nj_ref in, int len, nj_u8 *result)
+{
+    const nj_field *fp, *fb, *fc;
+    nj_ref buf;
+    nj_s4 pos, count, take;
+    nj_u8 value = 0u;
+
+    fp = nj_hot_field(vm, NJ_HF_BAIS_POS, BAIS, "pos", "I");
+    if (!nj_midp_bound_native(vm, in, fp, BAIS_READ_METHOD, bais_read)) {
+        return NJ_ERR_UNSUPPORTED;
+    }
+    fb = nj_hot_field(vm, NJ_HF_BAIS_BUF, BAIS, "buf", "[B");
+    fc = nj_hot_field(vm, NJ_HF_BAIS_COUNT, BAIS, "count", "I");
+    if (!fb || !fc) {
+        return NJ_ERR_UNSUPPORTED;
+    }
+    buf = nj_field_read_ref_fast(vm, in, fb);
+    pos = nj_field_read_int_fast(vm, in, fp);
+    count = nj_field_read_int_fast(vm, in, fc);
+    if (pos < 0 || (buf && (!nj_heap_owns_object_fast(vm, buf) ||
+        buf->kind != NJ_OBJ_ARRAY || buf->aflags != NJ_ARRAY_T_BYTE ||
+        buf->length > 0x7fffffffu))) {
+        return NJ_ERR_UNSUPPORTED;
+    }
+    if (!buf || pos >= count || (nj_u4)pos >= buf->length) {
+        return nj_throw(vm, "java/io/EOFException", NULL);
+    }
+    if (count > (nj_s4)buf->length) count = (nj_s4)buf->length;
+    take = count - pos;
+    if (take > len) take = len;
+
+    /* Like repeated read() calls, consume the available prefix before EOF. */
+    for (nj_s4 i = 0; i < take; ++i) {
+        value = (value << 8) | (nj_u8)buf->u.bytes[pos + i];
+    }
+    nj_field_write_int_fast(vm, in, fp, pos + take);
+    if (take < len) {
+        return nj_throw(vm, "java/io/EOFException", NULL);
+    }
+    *result = value;
+    return NJ_OK;
+}
+
+static nj_status dis_fixed(nj_vm *vm, nj_ref self, int len, nj_u8 *result)
+{
+    nj_ref in = dis_in(vm, self);
+    nj_status st = dis_bais_fixed(vm, in, len, result);
+    nj_u8 value = 0u;
+
+    if (st != NJ_ERR_UNSUPPORTED) {
+        return st;
+    }
+    for (int i = 0; i < len; ++i) {
+        nj_s4 c;
+        /* A Java read() override may replace the wrapper's underlying stream. */
+        if (i != 0) in = dis_in(vm, self);
+        c = dis_one(vm, in);
+        if (c < 0) return NJ_ERR;
+        value = (value << 8) | (nj_u8)c;
+    }
+    *result = value;
+    return NJ_OK;
+}
+
 NJFN(dis_read_byte)
 {
-    nj_ref in = dis_in(vm, NJ_THIS(args));
-    int c = dis_one(vm, in);
-    if (c < 0) return NJ_ERR;
+    nj_u8 value;
+    nj_s4 c;
+    if (dis_fixed(vm, NJ_THIS(args), 1, &value) != NJ_OK) return NJ_ERR;
+    c = (nj_s4)value;
     ret->i = c >= 128 ? c - 256 : c;
     return NJ_OK;
 }
 
 NJFN(dis_read_unsigned_byte)
 {
-    nj_ref in = dis_in(vm, NJ_THIS(args));
-    int c = dis_one(vm, in);
-    if (c < 0) return NJ_ERR;
-    ret->i = c;
+    nj_u8 value;
+    if (dis_fixed(vm, NJ_THIS(args), 1, &value) != NJ_OK) return NJ_ERR;
+    ret->i = (nj_s4)value;
     return NJ_OK;
 }
 
@@ -1295,61 +1363,33 @@ NJFN(dis_skip_bytes)
 
 NJFN(dis_read_short)
 {
-    nj_s4 a = dis_one(vm, dis_in(vm, NJ_THIS(args)));
-    nj_s4 b;
-    if (a < 0) {
-        return NJ_ERR;
-    }
-    b = dis_one(vm, dis_in(vm, NJ_THIS(args)));
-    if (b < 0) {
-        return NJ_ERR;
-    }
-    ret->i = (nj_s4)(nj_s2)((a << 8) | b);
+    nj_u8 value;
+    if (dis_fixed(vm, NJ_THIS(args), 2, &value) != NJ_OK) return NJ_ERR;
+    ret->i = (nj_s4)(nj_s2)value;
     return NJ_OK;
 }
 
 NJFN(dis_read_unsigned_short)
 {
-    nj_s4 a = dis_one(vm, dis_in(vm, NJ_THIS(args)));
-    nj_s4 b;
-    if (a < 0) {
-        return NJ_ERR;
-    }
-    b = dis_one(vm, dis_in(vm, NJ_THIS(args)));
-    if (b < 0) {
-        return NJ_ERR;
-    }
-    ret->i = (a << 8) | b;
+    nj_u8 value;
+    if (dis_fixed(vm, NJ_THIS(args), 2, &value) != NJ_OK) return NJ_ERR;
+    ret->i = (nj_s4)value;
     return NJ_OK;
 }
 
 NJFN(dis_read_int)
 {
-    nj_u4 v = 0u;
-    int i;
-    for (i = 0; i < 4; i++) {
-        nj_s4 c = dis_one(vm, dis_in(vm, NJ_THIS(args)));
-        if (c < 0) {
-            return NJ_ERR;
-        }
-        v = (v << 8) | (nj_u4)c;
-    }
-    ret->i = (nj_s4)v;
+    nj_u8 value;
+    if (dis_fixed(vm, NJ_THIS(args), 4, &value) != NJ_OK) return NJ_ERR;
+    ret->i = (nj_s4)value;
     return NJ_OK;
 }
 
 NJFN(dis_read_long)
 {
-    nj_u8 v = 0u;
-    int i;
-    for (i = 0; i < 8; i++) {
-        nj_s4 c = dis_one(vm, dis_in(vm, NJ_THIS(args)));
-        if (c < 0) {
-            return NJ_ERR;
-        }
-        v = (v << 8) | (nj_u8)c;
-    }
-    ret->j = (nj_s8)v;
+    nj_u8 value;
+    if (dis_fixed(vm, NJ_THIS(args), 8, &value) != NJ_OK) return NJ_ERR;
+    ret->j = (nj_s8)value;
     return NJ_OK;
 }
 
@@ -1362,45 +1402,27 @@ NJFN(dis_read_long)
  */
 NJFN(dis_read_float)
 {
-    nj_u4 v = 0u;
-    float f;
-    int i;
-    for (i = 0; i < 4; i++) {
-        nj_s4 c = dis_one(vm, dis_in(vm, NJ_THIS(args)));
-        if (c < 0) {
-            return NJ_ERR;
-        }
-        v = (v << 8) | (nj_u4)c;
-    }
-    memcpy(&f, &v, sizeof(f));
-    ret->f = f;
+    nj_u8 value;
+    nj_u4 bits;
+    if (dis_fixed(vm, NJ_THIS(args), 4, &value) != NJ_OK) return NJ_ERR;
+    bits = (nj_u4)value;
+    memcpy(&ret->f, &bits, sizeof(bits));
     return NJ_OK;
 }
 
 NJFN(dis_read_double)
 {
-    nj_u8 v = 0u;
-    double d;
-    int i;
-    for (i = 0; i < 8; i++) {
-        nj_s4 c = dis_one(vm, dis_in(vm, NJ_THIS(args)));
-        if (c < 0) {
-            return NJ_ERR;
-        }
-        v = (v << 8) | (nj_u8)c;
-    }
-    memcpy(&d, &v, sizeof(d));
-    ret->d = d;
+    nj_u8 value;
+    if (dis_fixed(vm, NJ_THIS(args), 8, &value) != NJ_OK) return NJ_ERR;
+    memcpy(&ret->d, &value, sizeof(value));
     return NJ_OK;
 }
 
 NJFN(dis_read_boolean)
 {
-    nj_s4 c = dis_one(vm, dis_in(vm, NJ_THIS(args)));
-    if (c < 0) {
-        return NJ_ERR;
-    }
-    ret->i = c ? 1 : 0;
+    nj_u8 value;
+    if (dis_fixed(vm, NJ_THIS(args), 1, &value) != NJ_OK) return NJ_ERR;
+    ret->i = value != 0u;
     return NJ_OK;
 }
 
@@ -1536,37 +1558,23 @@ typedef struct j2me_file {
     int     writable;
 } j2me_file;
 
-/*
- * javax.microedition.io.Connector.
- *
- * Only file:// is meaningful here, and even that needs a FileConnection
- * implementation that a bare-metal target has no use for.  Everything raises
- * ConnectionNotFoundException naming the URL, which is what the specification
- * requires for an unsupported scheme and what a developer needs to see: a game
- * that gets a silently empty stream from an http:// URL is far harder to
- * diagnose than one that throws at the point of failure.
- *
- * A port that does have a socket stack installs its own implementation the
- * same way the codec registry works - by declaring these methods itself.
- */
-NJFN(connector_open)
+/* Connector.open() dispatches by scheme. Stream helpers share this
+ * dispatch but must never open a sensor handle. */
+static nj_status connector_open_common(nj_vm *vm, nj_ref url, nj_value *ret,
+                                       int allow_sensor)
 {
-    nj_ref url = NJ_ARG_REF(args, 0);
     char u[256];
+    int length;
 
     if (!url) {
         return nj_throw(vm, "java/lang/NullPointerException", NULL);
     }
-    u[0] = '\0';
-    (void)nj_string_to_utf8(url, u, (int)sizeof(u));
-
-    /*
-     * file:// is the one scheme this runtime can honour on its own, and it is
-     * a real one: JSR 75 is how a MIDlet reads a ROM, a level pack or its own
-     * save data.  Everything else is refused BY NAME - a game handed a
-     * silently empty stream from an http:// URL is far harder to diagnose
-     * than one that throws where it asked.
-     */
+    length = nj_string_to_utf8(url, u, (int)sizeof(u));
+    /* A SensorConnection is a Connection, but never a stream. */
+    if (allow_sensor && length < (int)sizeof(u) &&
+        strncmp(u, "sensor:", 7u) == 0) {
+        return nj_sensor_open_url(vm, u, ret);
+    }
     if (strncmp(u, "file://", 7u) == 0) {
         ret->r = nj_fc_new(vm, u);
         return ret->r ? NJ_OK : NJ_ERR;
@@ -1630,10 +1638,20 @@ NJFN(connector_open)
     return nj_throw(vm, "javax/microedition/io/ConnectionNotFoundException", u);
 }
 
+NJFN(connector_open)
+{
+    return connector_open_common(vm, NJ_ARG_REF(args, 0), ret, 0);
+}
+
+NJFN(connector_open_url)
+{
+    return connector_open_common(vm, NJ_ARG_REF(args, 0), ret, 1);
+}
+
 NJFN(connector_open_stream)
 {
     nj_s4 mode = NJ_ARG_INT(args, 1);
-    nj_status status = NJ_CALL(connector_open, vm, th, args, ret);
+    nj_status status = NJ_CALL(connector_open_url, vm, th, args, ret);
     nj_field *field;
 
     if (status != NJ_OK || !ret->r) {
@@ -1820,7 +1838,7 @@ static const nj_builtin_field bais_fields[] = {
 static const nj_builtin_method bais_methods[] = {
     M("<init>",         "([B)V", 0),
     M("<init>",         "([BII)V", 0),
-    M("read",           "()I", 0),
+    M("read",           "()I", 0), /* BAIS_READ_METHOD */
     M("read",           "([BII)I", 0),
     M("available",      "()I", 0),
     M("skip",           "(J)J", 0),
@@ -3349,7 +3367,7 @@ const nj_native_entry nj_lib_io_table[] = {
     { NJ_C_OSW, "write", "(Ljava/lang/String;II)V", wr_write_str_range },
     { NJ_C_OSW, "flush", "()V", osw_stream_flush },
     { NJ_C_OSW, "close", "()V", osw_stream_close },
-    { "javax/microedition/io/Connector", "open", "(Ljava/lang/String;)Ljavax/microedition/io/Connection;", connector_open },
+    { "javax/microedition/io/Connector", "open", "(Ljava/lang/String;)Ljavax/microedition/io/Connection;", connector_open_url },
     { NJ_C_ISR, "<init>", "(L" NJ_C_ISTREAM ";)V", isr_init },
     { NJ_C_ISR, "<init>", "(L" NJ_C_ISTREAM ";Ljava/lang/String;)V", isr_init_encoding },
 

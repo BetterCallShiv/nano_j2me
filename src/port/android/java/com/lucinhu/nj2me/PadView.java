@@ -137,6 +137,7 @@ class PadView extends View {
     void setConfig(PadConfig cfg) {
         this.cfg = cfg;
         padPress.setConfig(cfg);
+        if (!editing) cfg.fitDefault(getWidth(), getHeight());
         applySafeArea();
         invalidate();
     }
@@ -173,6 +174,9 @@ class PadView extends View {
     @Override
     protected void onSizeChanged(int w, int h, int oldW, int oldH) {
         super.onSizeChanged(w, h, oldW, oldH);
+        releaseAllKeys();
+        // The editor owns its working copy after the initial layout.
+        if (!editing || oldW <= 0 || oldH <= 0) cfg.fitDefault(w, h);
         applySafeArea();
     }
 
@@ -710,7 +714,7 @@ class PadView extends View {
     /** What the editor prints under a selected cap: 左上, not 左. */
     private static String label(PadConfig.Key k) {
         if (isArrow(k.code) && isArrow(k.code2)) {
-            return (dirX(k.code) < 0 ? "左" : "右") + (dirY(k.code) < 0 ? "上" : "下");
+            return (dirX(k.code) < 0 ? Loc.t("左") : Loc.t("右")) + (dirY(k.code) < 0 ? Loc.t("上") : Loc.t("下"));
         }
         return KeyCatalog.labelOf(k.code);
     }

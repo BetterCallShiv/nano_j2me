@@ -29,6 +29,213 @@ repeated unless the code changed the path the verification used.
   (frames, logs and stitched screenshots are bulk); the row names the
   directory, and the commit carries the text that quotes it.
 
+## 2026-12-27 Android Bluetooth runtime permissions
+
+- **VERIFIED** `PlatformBluetooth` now raises the Android 12+ Nearby devices
+  runtime-permission request on the first JSR 82 use, waits for the answer on
+  the VM thread (60 s deadline, woken by the Activity or by `detach()`), and
+  re-reads the actual grant state afterward.  A refusal leaves the existing
+  radio-less fallback: `LocalDevice.getLocalDevice()` raises
+  `BluetoothStateException` and the MIDlet keeps running.  Non-Bluetooth
+  MIDlets and already-granted app starts never see the prompt, and the legacy
+  APK build does not contain this class.
+- **VERIFIED** Android 12+ startup no longer calls `getBondedDevices()` before
+  consent: with a clean logcat the fresh-install prompt run contains zero
+  `SecurityException`/`paired devices could not be listed` lines before the
+  permission is granted.
+- **VERIFIED** on AVD `OpenHV_API36_googleapis` (API 36, x86_64) with a fresh
+  install of `build/android-bt/nj2me.apk` (`tools/build_android_apk.sh --abi
+  x86_64 --out build/android-bt --gles2`): `BtDemo` shows the Nearby devices
+  permission dialog; Allow grants `BLUETOOTH_CONNECT`, `BLUETOOTH_SCAN` and
+  `BLUETOOTH_ADVERTISE`, then BtDemo reads the adapter and reaches the
+  discoverability/inquiry path.  Relaunch after granting goes straight to
+  `GameActivity` (no permission dialog; only the platform's separate
+  discoverability confirmation appears).  Deny leaves all three ungranted,
+  logs the expected `BLUETOOTH_CONNECT is not granted` fallback and `BT done`,
+  and returns to `GameActivity` with no crash and no socket call.  Clearing
+  the app and launching `KeysDemo` shows no permission prompt and logs
+  `running KeysDemo`.
+- **VERIFIED** `tools/check_android_java.sh`: all modern and legacy Java checks
+  pass (`check_android_java: ok`).  Evidence:
+  `.local-tools/debug-runs/android-bt-permission-20261227/final/` (prompt,
+  discoverability, granted, denied, non-Bluetooth screenshots/UI dumps/logs).
+  Details:
+  [the Bluetooth runtime-permission note](notes/2026-12-27-android-bluetooth-runtime-permission.md).
+
+## 2026-12-26 M3G RGB565 flat repeat-texture spans
+
+- **VERIFIED** a new RGB565 flat-texture repeat span loop preserves output
+  and lowers Doom3 user CPU: five alternating 3000-frame runs measured a
+  median of 3.334 s to 3.172 s (-4.9 %) and a minimum of 3.328 s to 3.153 s
+  (-5.3 %).  Deterministic 30-frame PPM dumps (frames 5, 10, 15, 20, 25, 30)
+  are SHA-256 identical before and after.
+- **VERIFIED** `tests/test_m3g_targets.c` now covers repeat wrapping on both
+  axes, MODULATE blending, alpha writes, depth test/write and depth rejection
+  against the ARGB reference, reporting **2,458,626** checks.
+- **VERIFIED** `ctest --test-dir build -j 4`: **237/237 passed**.  A separate
+  Release build with `-DNJ_M3G_FAST_PATHS=0` passes `test_m3g`,
+  `test_m3g_targets`, `test_m3g_triangles` and `test_save` (4/4).  Evidence:
+  `.local-tools/debug-runs/m3g-flat565-20261226/`.  Details:
+  [the flat RGB565 note](notes/2026-12-26-m3g-flat565-repeat.md).
+
+## 2026-12-26 M3G RGB565 Gouraud spans and background images
+
+- **VERIFIED** a new RGB565 Gouraud nearest-RGBA MODULATE span loop and a
+  16-bit RGB565 background-image packed store preserve output and reduce
+  Doom3 CPU work.  Five alternating 3000-frame runs on CPU 5 measured user
+  CPU (before median 3.796 s, after median 3.419 s; 9.9% lower median,
+  8.2% lower minimum).  The 12000-frame `-pg` profile sample total fell
+  from 13.36 s to 12.23 s, with the new span function (4.05 s, 33.12%)
+  replacing the general `sw_span` cost.
+- **VERIFIED** deterministic 30-frame PPM dumps (frames 5, 10, 15, 20, 25,
+  30) are SHA-256 identical between the before and after binaries.
+- **VERIFIED** `ctest --test-dir build --output-on-failure -j 8`:
+  **237/237 passed**.  A separate Release build with
+  `-DNJ_M3G_FAST_PATHS=0` also builds and passes `test_m3g`,
+  `test_m3g_targets` and `test_m3g_triangles` (3/3).  Evidence:
+  `.local-tools/debug-runs/m3g-rgb565-20261226/`.  Details:
+  [the RGB565 Gouraud note](notes/2026-12-26-m3g-rgb565-gouraud.md).
+
+## 2026-12-26 JAR `FullCanvas`/`FullCn` override
+
+- **VERIFIED** a JAR shipping both `com/nokia/mid/ui/FullCanvas` and
+  `com/hellomoto/fullscreen/FullCn`, with `FullCanvas` extending `FullCn`,
+  now gets its own class hierarchy: `test_fullcanvas_override` checks
+  `instanceof FullCn`, the bundled dimensions and the superclass, while
+  `test_fullcanvas_builtin` checks that a JAR without `FullCn` keeps the
+  built-in Nokia `FullCanvas` (superclass `javax.microedition.lcdui.Canvas`).
+- **VERIFIED** `3D FerrariExperience.jar` reaches its first frame instead of
+  failing with `ClassCastException`. The corpus gate reports
+  `3D FerrariExperience 176x208 15 frames 246 colours CHANGED=2 THR=2 IO=8
+  GFX=4973 PASS`, `passed: 1 failed: 0`; a 120-frame headless run exits 0.
+- **VERIFIED** fatal-only sweep over 53 distinct collected JARs that bundle
+  both classes: **0 fatal / 53**, `known 0` (16 MB heap, 150 frames, 30 fps).
+- **VERIFIED** full `ctest --test-dir build --output-on-failure -j4`:
+  **237/237 passed**. Details:
+  [the FullCanvas override note](notes/2026-12-26-fullcanvas-override.md).
+
+## 2026-12-26 Media `resource://` locator
+
+- **VERIFIED** `Manager.createPlayer(String)` now opens `resource://` JAR entries
+  through the normal stream Player path. `tests/test_audio.c` drives the
+  regenerated `tests/fixtures/audiodemo.jar` (`tools/make_audio_jar.sh`) and
+  passes **80 checks, 0 failures**: the resource WAV reports duration `200000`
+  and reaches PREFETCHED (`300`), a missing entry raises
+  `javax.microedition.io.ConnectionNotFoundException` naming the URL,
+  `Manager.getSupportedProtocols(null)` includes `resource`, and `http://` still
+  reports `unsupported protocol: http`. The resource Player does not open the
+  PCM device, so the existing port counters remain `pcm_opens=3` and
+  `pcm_frames=7070`.
+- **VERIFIED** `3DBoxing.jar` now loads `sound/m1.wav`-`m4.wav` and
+  `sound/bgm.mid` through `resource://`; a 300-frame headless run exits 0 with
+  `initWav End` and `initMidiI End` and no `MediaException`. The corpus gate
+  reports `3DBoxing 176x208 15 frames 14 colours CHANGED=1 THR=2 IO=0 GFX=3600
+  PASS (static picture)`, `passed: 1 failed: 0`.
+- **VERIFIED** full `ctest --test-dir build --output-on-failure -j4`:
+  **235/235 passed**. Details:
+  [the media resource locator note](notes/2026-12-26-media-resource-locator.md).
+
+## 2026-12-25 Vodafone J3D
+
+- **VERIFIED** `tests/test_mascot.c` adds a J3D section and passes with
+  **333 checks, 0 failures**. It covers registration of all ten
+  `com.vodafone.v10.graphics.j3d` classes, `Graphics` assignability to the
+  `Graphics3D` interface and the six added methods, all 47 interface constants
+  and both shading constants, `Vector3D`, `AffineTrans` (including its
+  truncating `transPoint`), `Figure`/`ActionTable`/`Texture` loading from
+  resources, `FigureLayout`'s eager identity transform, `Light` defaults and
+  null checks, `Effect3D` validation/threshold unpacking and `Util3D`.
+- **VERIFIED** `3DBoxing.jar` now renders through the J3D layer. The corpus
+  gate (`tools/run_game_corpus.sh`, 600 frames, 20 s timeout) reports
+  `3DBoxing 176x208 15 frames 14 colours CHANGED=1 THR=2 IO=0 GFX=3600 PASS
+  (static picture)`, `passed: 1 failed: 0`. A 120-frame headless run exits 0.
+  The title's caught `MediaException: unsupported protocol: resource` messages
+  for its sound/MIDI resources are a separate, pre-existing resource-URL gap;
+  there are no J3D linkage errors or uncaught exceptions.
+- **VERIFIED** full `ctest --test-dir build --output-on-failure -j4`:
+  **235/235 passed**. A separate `NJ_ENABLE_MASCOT=0` build compiles, skips
+  `test_mascot`, and passes `test_lcdui` (11862 assertions) and `test_save`
+  (2669 checks, 0 failures). The added Graphics methods keep the previous
+  64-method layout readable through `legacy_method_prefix()` in
+  `src/core/nj_save.c`.
+- **VERIFIED** the Emscripten build (`build-web`, `NJ_ENABLE_MASCOT=1`)
+  recompiled after the J3D change and
+  `node tools/web_test/web_smoke_test.mjs` passed **7/7 checks**.
+- This closes the J3D part of the Extra2 gap recorded below; the three
+  `javax.microedition.m2g.SVG*` classes remain open. Details:
+  [the Vodafone J3D note](notes/2026-12-25-vodafone-j3d.md).
+
+## 2026-12-25 StopTimeControl and vendor tail
+
+- **VERIFIED** `StopTimeControl` on every Player: `test_lib` (1865 passed,
+  0 failed) covers default `RESET`, set/reset, negative rejection, membership
+  in `getControls()`, and the stop transition when media time passes the stop
+  time; `test_video_control_mp4v` now expects Volume, Video and StopTime.
+  `test_save` reports 2669 checks with 0 failures. The Player field
+  `pStopTime` is appended after the existing fields; old snapshots that store
+  a live Player are refused (no field-prefix migration exists).
+- **VERIFIED** `SoundPlayer.disposeTrack` and
+  `com.mot.iden.multimedia.Vibrator.vibratorOff` through the regenerated
+  Siemens fixture (`tools/check_siemens.sh` PASS); old method-prefix
+  snapshots are accepted through `legacy_method_prefix()` in
+  `src/core/nj_save.c`.
+- **VERIFIED** `tools/api_audit.py` resolves all 982 reference members;
+  full `ctest --test-dir build --output-on-failure -j4` passes **235/235**.
+  The post-fix coverage pass over the 1432 extra2 JARs leaves only the nine
+  Vodafone J3D classes used by `3DBoxing.jar`; the known corpus leaves the
+  three M2G SVG classes in 119.jar. `JWhizTrial.jar` is a Swing/Java SE
+  program and its Java SE member references were excluded as false positives.
+  Details: [the stop-time note](notes/2026-12-25-stop-time-and-vendor-tail.md).
+  The nine J3D classes are now implemented and `3DBoxing` passes (see the
+  2026-12-25 Vodafone J3D row above); the three SVG classes remain open.
+
+## 2026-12-25 Vendor APIs, engine gaps and the 808-title audit
+
+- **VERIFIED** full `ctest --test-dir build --output-on-failure -j4` passes
+  **235/235**. `tools/check_siemens.sh` passes the expanded Siemens/Vodafone/
+  RIM fixture, and `tools/check_arrcls.sh` passes the runtime-created primitive
+  array regression (`tests/arrcls/ArrClsDemo.java`). `tools/api_audit.py`
+  reports every one of the 982 reference members resolves.
+- **VERIFIED** the fetched 808-JAR batch was launch-scanned for missing
+  classes/members/fields in `.local-tools/debug-runs/api-scan-20261225-extra-v2/rows.jsonl`:
+  **808 rows, zero linkage errors**. Of those rows, 794 report no uncaught
+  exception, timeout or escaped exception; 9 end in an uncaught exception, 5
+  time out, and 5 carry escaped exceptions (45 in total). The batch is
+  out-of-tree and not part of the 404-title compatibility matrix.
+- **VERIFIED** the fixes against the titles that exposed them in that batch:
+  `365BoardGames2-10in1_s40v6-C3-00.jar`, the connect2media titles and
+  `Fantasy_Warriors_2_176x220.jar` now return rc 0 with no linkage error or
+  uncaught exception, and `DevilsAndDemons_BlackBerry8800_8320_500k_EN_1_0.jar`
+  reaches a clean return after the RIM surface was added.
+- **VERIFIED** the supporting changes are in `5bf4822d` (Siemens API and
+  `Image.createImageFromBitmap`), `8fe92cd7` (`DeviceControl`), `5fb5f9d8`
+  (`ServiceRecord.populateRecord`, media superclass fixes), `1510cd7c`
+  (resource path normalization and Siemens 2 bpp images), `132afcfb`
+  (runtime-created primitive arrays carry their array class) and `1479178b`
+  (RIM classes and `NJ_MAX_CLASSES=1024`). The detailed write-up is
+  [the corpus-gap note](notes/2026-12-25-corpus-gaps-and-vendor-apis.md).
+
+## 2026-12-25 Extra2 batch: Form, DirectGraphics and Nokia Sound
+
+- **VERIFIED** the 717-row extra2 scan recorded 690 `ok`, 13 `failure`, 7
+  `bad-jar`, 3 `title-exception`, 2 `timeout`, 1 `title-exit` and 1 `no-frame`;
+  no runtime API linkage gap was found (the only `NoClassDefFoundError` is
+  `3D Boxing`'s unbundled Vodafone `Vector3D`, since supplied by the J3D
+  implementation above). The 18 uppercase `.JAR`
+  files left out of the lowercase scan were run directly: 17 exit 0 and
+  `FOWLING.JAR` is not a usable suite, again with no linkage error.
+- **VERIFIED** three fixes against their failing titles:
+  `Form(String, null Item[])` now creates an empty form
+  (`tests/test_lcdui.c`); `DirectGraphics.getNativePixelFormat()` reports the
+  display's native format so `short[]` pixel access works on Racing Rescue
+  (`tests/test_directgraphics.c`, `tools/check_nokiademo.sh`); and invalid OTT
+  tone data leaves a Nokia `Sound` uninitialized instead of throwing
+  (`tests/test_nokia_sound.c`, 66 checks). Jungle Commando, Pro Mahjong and
+  Racing Rescue each ran 120 headless frames at exit 0 with no thrown exception.
+- **VERIFIED** full `ctest --test-dir build --output-on-failure -j4` passes
+  **235/235**. The detailed write-up is
+  [the extra2 fixes note](notes/2026-12-25-extra2-scan-and-fixes.md).
+
 ## 2026-12-23 Synthetic repeats for held keys
 
 - **VERIFIED** the synthetic-repeat policy with `tests/test_text_input.c`
@@ -488,7 +695,7 @@ lives in the commit message and body, not in this table.
 
 | JSR 75 PIM (contact list) | `javax.microedition.pim` existed nowhere: 3D孤胆枪手2010_4634 opens the contact list (`PIM.getInstance().openPIMList(CONTACT_LIST, READ_ONLY)`, `checkcast ContactList`, `isSupportedField`/`items`/`close`) inside its own phone-book feature and got NoClassDefFoundError there.  The package is present now with an **empty** store, which is what a fresh phone answers: the contact list opens, `isSupportedField()` is false for every field, `items()` is a real empty `Enumeration`, `close()` returns; a type with no store raises `PIMException` and an unknown mode `IllegalArgumentException`.  Contact values/labels/serial formats remain unimplemented and are documented as such - there is no store to configure.  Regressions: the `check_pim` fixture (through the interpreter) reports `PIM ERROR java.lang.NoClassDefFoundError: javax/microedition/pim/PIM` on the pre-change build and the full line here | `src/midp/nj_lib_pim.c`, `tests/pimdemo/PimDemo.java`, `tools/check_pim.sh`; `docs/notes/2026-10-29-pim.md`; full ctest 129/129 |
 
-| JSR 75 `FileConnection` semantics | a closed connection kept working: `delete()` after `close()` really unlinked the file, and the mode flags were ignored, so a `READ` connection could `create()`/`mkdir()`/`delete()` and a `WRITE`-only one could query `exists()`/`fileSize()`/`lastModified()`/`list()`/`canRead()`/`canWrite()`/`isHidden()` and open an input stream.  Now a closed connection raises `ConnectionClosedException`, the mode-restricted calls are refused, `getName()` keeps a directory's trailing slash, `fileSize()` is -1 for a missing file and throws `IOException` for a directory, `lastModified()` is 0 when the file is missing, `availableSize()` reports the volume's free space via `statvfs()` instead of the file's own length, and `canRead()`/`canWrite()` use `access()`.  `tests/test_fs.c` went from 66 checks / 24 failures against the old behaviour to **132 checks / 0 failures**.  An `isOpen()` method was deliberately not added: a builtin class's method count is part of the saved-state ABI hash, and adding it made `world.state` refuse to resume at `src/core/nj_save.c:1767`.  The Android "storage init: cannot create directory" report that motivated the audit turned out to be a root-owned `adb push` of `files/fs` (stat fails before `mkdir`), not the runtime | `src/midp/nj_lib_fc.c`, `tests/test_fs.c`, `tests/fsdemo/FsDemo.java`, `tools/make_fs_jar.sh`; `docs/notes/2026-11-01-jsr75-file-connection.md`; commit `0dc3b4a`; full ctest 140/140; evidence `.local-tools/debug-runs/mc-bugs-r2-storage-artifact/` |
+| JSR 75 `FileConnection` semantics | a closed connection kept working: `delete()` after `close()` really unlinked the file, and the mode flags were ignored, so a `READ` connection could `create()`/`mkdir()`/`delete()` and a `WRITE`-only one could query `exists()`/`fileSize()`/`lastModified()`/`list()`/`canRead()`/`canWrite()`/`isHidden()` and open an input stream.  Now a closed connection raises `ConnectionClosedException`, the mode-restricted calls are refused, `getName()` keeps a directory's trailing slash, `fileSize()` is -1 for a missing file and throws `IOException` for a directory, `lastModified()` is 0 when the file is missing, `availableSize()` reports the volume's free space via `statvfs()` instead of the file's own length, and `canRead()`/`canWrite()` use `access()`.  `tests/test_fs.c` went from 66 checks / 24 failures against the old behaviour to **132 checks / 0 failures**.  An `isOpen()` method was deliberately not added: a builtin class's method count is part of the saved-state ABI hash, and adding it made `world.state` refuse to resume at `src/core/nj_save.c:1767`.  The Android "storage init: cannot create directory" report that motivated the audit turned out to be a root-owned `adb push` of `files/fs` (stat fails before `mkdir`), not the runtime. **Superseded 2026-12-25:** `isOpen()`, `totalSize()`, `usedSize()` were appended with a saved-state prefix migration (29 -> 32 methods), `setFileConnection()` and the permission setters were implemented, `directorySize()` returns -1 for a missing target, and `tests/test_fs.c` now holds 194 checks; see `docs/notes/2026-12-25-bmp-and-fileconnection.md` | `src/midp/nj_lib_fc.c`, `tests/test_fs.c`, `tests/fsdemo/FsDemo.java`, `tools/make_fs_jar.sh`; `docs/notes/2026-11-01-jsr75-file-connection.md`; commit `0dc3b4a`; full ctest 140/140; evidence `.local-tools/debug-runs/mc-bugs-r2-storage-artifact/` |
 
 | Samsung `SM`/`SMS` (vendor) | the classes did not exist, so a title building a billing/share message died on NoClassDefFoundError inside its own feature.  `SM` is now a value object that keeps its data and destination, `SMS.isSupported()` is false and `SMS.send()` raises the `IOException` the Samsung API declares - the honest answer from a device with no SMS transport, not a fabricated success.  Three corpus titles use exactly this subset.  Regressions: `check_samsung_sms` through the interpreter; on the pre-change build it reports `SMS ERROR java.lang.NoClassDefFoundError: com/samsung/util/SMS` | `src/midp/nj_lib_samsung.c`, `tests/samsungdemo/SamsungDemo.java`, `tools/check_samsung_sms.sh`; `docs/notes/2026-10-29-vendor-sms.md`; full ctest 130/130 |
 
@@ -535,8 +742,8 @@ lives in the commit message and body, not in this table.
 | Field/class resolution memo: measured, rejected on target codegen (2026-11-03) | The on-device attribution put `nj_field_lookup` at 2.8% and `strcmp` at 4.3%; a gprof call graph shows 18.7M lookups per 1,200 in-world frames (15.6K/frame) and the callers are M3G/lcdui library code (`vec_elementAt` 8.0M, `m3g_fof` 5.74M, `collect_walk` 1.89M, `jr_setup` 731K, `nj_m3g_collect_meshes` 547K), not the interpreter; `nj_class_lookup` 3.73M calls, 2.74M from `vm_invoke()` owner-class resolution. A per-VM pointer-triple memo that skips the three `strcmp` validations when the same `(cls, name, desc)` pointers repeat is measured: gcc `-O3` in-world -2.7% wall, clang `-Os` +0.2% (noise), `bench.sh` +1.2%, Android x86_64 `-Os` APK guest CPU 6.439 -> 6.321 ms/frame (-1.8% with mixed pair signs, inside the +/-2% spread) - the same gcc-only pattern as the save path, so not merged. Next owner: resolve field offsets once per M3G node/attribute inside the accessors. Candidate source was reverted; only the note is kept | `docs/notes/2026-11-03-field-lookup.md`; commit `21989cd` (`33350f7` on main); evidence `.local-tools/debug-runs/r7-lookup/` |
 | Android in-world headroom: the AVD is vsync-locked (2026-11-03) | In-world landscape scene on the x86_64 APK (22 MB / 753K-block world, emulator-5570): uncapped `frameCap=0` and 60-capped runs both present exactly 60.0 fps, SurfaceFlinger frame intervals p50 = p95 = p99 = max = 16.667 ms, zero frames above 17 ms; guest process CPU 3.48 ms/frame uncapped and 3.51 ms/frame capped - about 21% of one core, ~79% headroom. Consequence: fps and p99 cannot validate guest-side optimisations on this AVD (it explains the flat 56-60 fps of earlier rounds); use guest CPU ms/frame here or a real device. `perf` attribution (633 samples): kernel 29.4% (GPU ioctls/syscalls), `android_pixel` 15.0%, `nj_interp_run` 10.3%, `android_display_present` 6.8%, `nj_region_draw` 5.7%, `memcpy` 4.3%, `strcmp` 4.3%, `nj_field_lookup` 2.8%, `nj_565_row_from_argb` 1.9%, `memset` 1.7%. Reusable recipe: `/system/bin/perf` under adb root (NDK 30 simpleperf cannot run on API 21), SurfaceFlinger `--latency` for pacing, `display.xml` `frameCap=0`, `input keyevent 20`+`23` title navigation, portrait 240x320 window at offset (40,31) | `docs/notes/2026-11-03-android-headroom.md`; commit `f68fa21` (`a0fcfc6` on main); evidence `.local-tools/debug-runs/r7-headroom/` |
 | Android audio focus and held-key release (2026-11-03) | The port never requested audio focus, so MIDI kept playing over a phone call: it now requests focus in `onResume` and abandons it in `onPause`, with a listener pausing/resuming `MidiPlayer` (proof: `adb emu gsm call 5551234` -> `audio focus: paused (change=-2)`, hangup -> `audio focus: gained`, focus stack GAIN). Held pad and hardware keys are released on pause and when the port panel opens, via tracked `heldKeys` and `pad.releaseAllKeys()` (defensive; `ACTION_CANCEL` already covered the observed cases). Worktree ctest 137/137, APK from the branch installs and the r5 smoke is unchanged. The BACK short/long decision and the gamepad 96-110 mapping are a separate row below | `GameActivity.java`, `docs/notes/2026-11-02-android-input.md`; commit `404f4fc` (`0bf9048` on main); evidence `.local-tools/debug-runs/r6-android/` |
-| Android API 36 compatibility smoke (2026-11-03) | AVD OpenHV_API36_googleapis (API 36 / SDK 36 release 16, swiftshader) on port 5562, cold install of the r6 APK: create `GEN 26,719 ms, save 5,150 ms, prepare 9,983 ms`, quit save 652 ms, reload `read 6,973 / prepare 9,550 ms`, resize 480x800 verified, audio focus works, HOME/resume parks the VM, panel dialogs render, no exceptions. One report-only gap: on API 31+ `BluetoothAdapter.getBondedDevices()` throws `SecurityException` without the `BLUETOOTH_CONNECT` runtime permission (`bluetooth: the paired devices could not be listed`), so the Bluetooth menu reports off; it needs the manifest permission plus a runtime request and a denied fallback | evidence `.local-tools/debug-runs/r6-android-api36/`; no source change |
-| Android storage-failure matrix (2026-11-03) | 12 scenarios on an API-26 x86_64 image with a real 22 MB Minecraft world: `install -r` upgrade preserves data and the world loads; ENOSPC during the full save surfaces the game's own `IOException "cannot write the file"`, leaves `chunks.dat` byte-identical (baseline md5), the app alive, and the next save after freeing space succeeds (tmp renamed into place); ENOSPC during the in-place save succeeds (it only needs offsets); read-only world dir -> `IOException` at `create`, originals intact; read-only `chunks.dat` in-place -> `IOException` at open, the game falls back to the full save which succeeds; `kill -9` during the full save, during the creation save, and just after quit leaves `chunks.tmp` but the old world intact and reloadable, and the next save works; creation under ENOSPC leaves a listed-but-empty "Unnamed world-" (the game's own post-IOException state); app start on a full disk works; uninstall + fresh install gives empty data; different-signature APK fails cleanly with `INSTALL_FAILED_UPDATE_INCOMPATIBLE` and leaves data untouched; tar-restore needs `chown` + `restorecon` on API 26+ (harness artifact). No crash/ANR, no silent truncation, no unrecoverable world. Two pre-existing deviations recorded for a product decision: `fc_truncate(len > size)` is a silent no-op instead of JSR 75's `IllegalArgumentException` (project tests assert "never extend"), and `FileConnection.totalSize()/usedSize()/directorySize()` are absent from the builtin class table (calls -> `NoSuchMethodError`; adding methods changes the saved-state ABI hash) | `docs/notes/2026-11-03-android-storage.md`; commit `4bba083` (`3d4231a` on main); evidence `.local-tools/debug-runs/r7-storage/` |
+| Android API 36 compatibility smoke (2026-11-03) | AVD OpenHV_API36_googleapis (API 36 / SDK 36 release 16, swiftshader) on port 5562, cold install of the r6 APK: create `GEN 26,719 ms, save 5,150 ms, prepare 9,983 ms`, quit save 652 ms, reload `read 6,973 / prepare 9,550 ms`, resize 480x800 verified, audio focus works, HOME/resume parks the VM, panel dialogs render, no exceptions. One report-only gap: on API 31+ `BluetoothAdapter.getBondedDevices()` throws `SecurityException` without the `BLUETOOTH_CONNECT` runtime permission (`bluetooth: the paired devices could not be listed`), so the Bluetooth menu reports off; it needs the manifest permission plus a runtime request and a denied fallback. **Follow-up 2026-12-27:** runtime Nearby devices permission request with denied fallback implemented; see [the runtime-permission note](notes/2026-12-27-android-bluetooth-runtime-permission.md) | evidence `.local-tools/debug-runs/r6-android-api36/`; no source change |
+| Android storage-failure matrix (2026-11-03) | 12 scenarios on an API-26 x86_64 image with a real 22 MB Minecraft world: `install -r` upgrade preserves data and the world loads; ENOSPC during the full save surfaces the game's own `IOException "cannot write the file"`, leaves `chunks.dat` byte-identical (baseline md5), the app alive, and the next save after freeing space succeeds (tmp renamed into place); ENOSPC during the in-place save succeeds (it only needs offsets); read-only world dir -> `IOException` at `create`, originals intact; read-only `chunks.dat` in-place -> `IOException` at open, the game falls back to the full save which succeeds; `kill -9` during the full save, during the creation save, and just after quit leaves `chunks.tmp` but the old world intact and reloadable, and the next save works; creation under ENOSPC leaves a listed-but-empty "Unnamed world-" (the game's own post-IOException state); app start on a full disk works; uninstall + fresh install gives empty data; different-signature APK fails cleanly with `INSTALL_FAILED_UPDATE_INCOMPATIBLE` and leaves data untouched; tar-restore needs `chown` + `restorecon` on API 26+ (harness artifact). No crash/ANR, no silent truncation, no unrecoverable world. Two pre-existing deviations recorded for a product decision: `fc_truncate(len > size)` is a silent no-op instead of JSR 75's `IllegalArgumentException` (project tests assert "never extend"), and `FileConnection.totalSize()/usedSize()/directorySize()` are absent from the builtin class table (calls -> `NoSuchMethodError`; adding methods changes the saved-state ABI hash). **Follow-up 2026-12-25:** the official JSR 75 javadoc says `truncate` at or beyond the current length returns without changing the file, so the no-op is the specified behaviour; the three size methods and `isOpen()`/`setFileConnection()`/permission setters are implemented, and saved states with the old 29-method FileConnection layout resume under a prefix migration. See `docs/notes/2026-12-25-bmp-and-fileconnection.md` | `docs/notes/2026-11-03-android-storage.md`; commit `4bba083` (`3d4231a` on main); evidence `.local-tools/debug-runs/r7-storage/` |
 | 3D corpus fidelity sweep (2026-11-03) | 28 M3G-carrying JARs (one corrupt: `鲁宾逊漂流记汉化BT_4677` is truncated, not a zip); 27 valid titles swept twice (240 frames at 30 fps, then 900 frames with menu-driving keys), PPM + `--stats`: 21/27 draw at least one triangle (17 above 1k), 4 never reach 3D (CS反恐精英 Bluetooth-only, 世嘉头文字D stuck 载入中, 头文字D之疾风骤雨, 生化危机3D splash), one game-side `NumberFormatException` (杀戮机器, 425 times), zero crashes and zero renderer black-screens. Heaviest: Minecraft 7.6M tris, ski-jump 6.45M, 浴火银河2 2.3-2.7M, 急速狂飙 461k, NFS16 286k, Doom 3 menu 1.35M. The ski-jump "black sky" is the title's own opaque black clear colour with a BORDER background and no image (FreeJ2ME's light-blue frame was a different phase; candidate closed); the runtime Image2D luminance/alpha bind gap it surfaced is fixed in `f515371`; AlpineSki `ArithmeticException` and Doom 3 fire input are game-side. Reference harness `.local-tools/run-freej2me-headless.sh` (engine `baca76a4`); 27 JAR hashes unchanged; test_m3g 881/0 at that commit, M3GDemo 148/0, ctest 137/137 | `docs/notes/2026-11-03-3d-fidelity.md`; commit `c7ba63b` (`44c8ec0` on main); evidence `/home/lucinhu/workspace/wt/evidence-r6-m3g/` |
 
 | Mutation fuzz of the real corpus `.m3g` assets (2026-11-03) | The 27 M3G-carrying corpus JARs carry 975 `.m3g` files (10,499,928 bytes), not ~27: all were extracted with a sha256 inventory. 846 load standalone; the other 129 throw the spec-required `IOException` because they reference external PNG textures that were not extracted with the model. Under ASan+UBSan+LSan (abort_on_error, leak detection on), 10,000 deterministic mutants (bit flips, byte overwrites, truncation, u32 overwrites, section/object-header scheme/clen/ulen corruption, payload corruption, delete, append; LCG `0x5eed31`) went through `Loader.load()`, `duplicate()`, the main getters and 3,078 rendered scenes into a 32x32 `Image2D` target with a synthetic perspective camera: every rejection was a clean Java `IOException`, with zero NPE/AIOOBE/CCE/OOM from internals, zero sanitizer and LeakSanitizer reports, zero crashes or hangs during the whole wave. Behaviour-only spec gaps were investigated and deliberately not tightened (Texture2D null/non-POT/oversized images, VertexBuffer setter format checks, permissive Graphics3D lifecycle, out-of-range indices silently skipped) because the renderer already bounds every sample and strictness would reject assets that currently load; the 129 external-texture assets exercise only the loader's error path and are the top remaining coverage gap. Harness committed as `tests/m3gmutdemo/` + `tools/m3g_mutation_fuzz.py`, log and mutant->seed map in evidence | `tests/m3gmutdemo/M3gMutDemo.java`, `tools/m3g_mutation_fuzz.py`, `tools/make_m3gmutdemo_jar.sh`, `docs/notes/2026-11-03-m3g-mutation-fuzz.md`; commit `5c3a130` (`959fc8a` on main); evidence `.local-tools/debug-runs/r7-m3gfuzz/` |

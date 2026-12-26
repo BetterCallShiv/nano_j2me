@@ -3,6 +3,7 @@
 #include "../src/midp/m3g/pixels.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <float.h>
 #include <math.h>
 #include <string.h>
 
@@ -24,7 +25,7 @@ static nj_u4 blend(nj_u4 src, nj_u4 dst)
 
 static int coord(float s, int n, int *weight)
 {
-    float x = (s < 0 ? 0 : s > 1 ? 1 : s) * (float)n - .5f;
+    float x = (!(s > 0) ? 0 : s > 1 ? 1 : s) * (float)n - .5f;
     int i = (int)x;
     int f = (int)((x - (float)i)*256.0f + .5f);
     *weight = f < 0 ? 0 : f > 256 ? 256 : f;
@@ -47,6 +48,30 @@ static nj_u4 linear(const nj_u1 *tex, int w, int h, float s, float t)
     return result;
 }
 
+/* Probe both axes independently. NaNs and positive overflow saturate to
+ * the same RV32F integer, but sample opposite sides of an image. */
+static int check_linear_extremes(const nj_u1 *pixels)
+{
+    const float probes[] = {
+        -NAN, NAN, -INFINITY, INFINITY, -FLT_MAX, FLT_MAX,
+        -0.0f, 0.0f, 0.25f, 0.5f, 0.75f, 1.0f, 0x1p24f,
+    };
+    for (int w = 1; w <= 3; ++w)
+        for (int h = 1; h <= 3; ++h)
+            for (int offset = 0; offset < 4; ++offset)
+                for (unsigned x = 0; x < sizeof(probes) / sizeof(probes[0]); ++x)
+                    for (unsigned y = 0; y < sizeof(probes) / sizeof(probes[0]); ++y) {
+                        float s = probes[x], t = probes[y];
+                        const nj_u1 *texture = pixels + offset;
+                        if (sw_linear_rgba(texture, w, h, s, t) != linear(texture, w, h, s, t)) {
+                            fprintf(stderr, "extreme RGBA sample %dx%d offset=%d at %a, %a\n",
+                                    w, h, offset, s, t);
+                            return 0;
+                        }
+                    }
+    return 1;
+}
+
 /* Coordinates can come from a perspective divide close to the eye plane.
  * The double reference only casts to int after normalization. */
 static int check_repeat(void)
@@ -54,16 +79,21 @@ static int check_repeat(void)
     const float probes[] = {
         0.f, 1.f, -1.f, 0.375f, -0.125f, 7.125f, -7.125f,
         -0x1p-32f, 0x1.fffffep-1f, -0x1.fffffep-1f,
+        -0x1.000002p-8f, 131072.5f, 4194304.5f,
         8388607.5f, -8388607.5f, 8388608.f, -8388608.f,
         1e24f, -1e24f, INFINITY, -INFINITY, NAN
     };
     const int sizes[] = {1, 3, 31, 32, 256, 1024, 4096, 32768};
     for (unsigned i = 0; i < sizeof(probes)/sizeof(probes[0]); ++i) {
         double s = probes[i];
-        double f = isfinite(s) ? s - floor(s) : 0.0;
+        float f = isfinite(s) ? (float)(s - floor(s)) : 0.0f;
+        if (f >= 1.f) f = 0x1.fffffep-1f;
         for (unsigned j = 0; j < sizeof(sizes)/sizeof(sizes[0]); ++j) {
             int n = sizes[j];
-            if (sw_repeat_coord(probes[i], n) != (int)(f*n)) return 0;
+            int expected = (int)(f * (float)n);
+            if (sw_repeat_coord(probes[i], n) != expected) return 0;
+            if ((n & (n - 1)) == 0 && sw_repeat_pow2_coord(probes[i], n) != expected)
+                return 0;
         }
     }
     /* Compare the RV32F floor conversion with the portable definition.
@@ -73,12 +103,15 @@ static int check_repeat(void)
     for (unsigned i = 0; i < 200000u; ++i) {
         float s, fraction;
         int size = (int)(i % 32768u) + 1;
+        int pow2_size = 1 << (i % 16u);
         seed = seed * 1664525u + 1013904223u;
         memcpy(&s, &seed, sizeof(s));
         fraction = isfinite(s) ? s - floorf(s) : 0.f;
         if (fraction >= 1.f) fraction = 0x1.fffffep-1f;
         if (sw_repeat_unit(s) != fraction ||
-            sw_repeat_coord(s, size) != (int)(fraction * (float)size)) return 0;
+            sw_repeat_coord(s, size) != (int)(fraction * (float)size) ||
+            sw_repeat_pow2_coord(s, pow2_size) != (int)(fraction * (float)pow2_size))
+            return 0;
     }
     return sw_clamp_unit(NAN) == 0.f && sw_clamp_unit(INFINITY) == 1.f &&
            sw_clamp_unit(-INFINITY) == 0.f;
@@ -89,6 +122,7 @@ int main(void)
     if (!check_repeat()) return 8;
     nj_u1 pixels[64*64*4 + 4];
     for (unsigned i = 0; i < sizeof(pixels); ++i) pixels[i] = (nj_u1)(rnd() >> 24);
+    if (!check_linear_extremes(pixels)) return 9;
     /* At the largest supported coordinate the float still has enough
      * precision for the Q8 rounding bias. Include
      * both neighbours of texel centres and half-weight boundaries. */

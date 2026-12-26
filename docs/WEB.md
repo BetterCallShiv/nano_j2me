@@ -120,6 +120,9 @@ be served with or without a build:
   **Screen size** selector (auto/176×208/176×220/128×160/320×240) that sets
   `NJW_OPT_SCREEN_WIDTH`/`NJW_OPT_SCREEN_HEIGHT` at the next launch and is
   remembered per game, because a title was drawn for one resolution, a
+  **Device profile** selector (auto or one of five classic handsets) that
+  answers the title's handset-identity queries at the next launch and is
+  remembered per game without changing the emulated screen size, a
   **Startup MIDlet** selector for JARs that ship several MIDlets (stored with
   the game record, applies on the next launch), a **Resume the latest save on
   launch** toggle (off by default; when on, starting a title loads its newest
@@ -164,6 +167,23 @@ apply immediately, and survive a reload.
   with 192/512/maskable icons, and `web/sw.js` caches the shell and the engine
   (`js/nj2me.js`, `js/nj2me.wasm`) on install, so a second visit works offline
   from the address bar / home screen. See *Install and offline use* below.
+
+### Interface language
+
+The shell is available in **English** and **简体中文**. Its language state is kept
+in `localStorage` under `nj2me.lang`; on a first visit it falls back to
+`navigator.language`, using Chinese for `zh` locales and English otherwise.
+`web/js/i18n.js` contains both message tables and `applyTranslations()` updates
+the document title, text nodes, placeholders and ARIA labels. `main.js` also
+updates the library header's `中文 / English` button.
+
+`web/index.html` is language-neutral: a small inline bootstrap in `<head>` sets
+the initial `<html lang>` and title before the stylesheet loads, avoiding a
+flash of the wrong language. The manifest name is language-neutral (its
+description stays English, since manifest metadata is not localized by the
+browser). The browser test in `tools/web_test/web_browser_test.mjs`
+clicks the language button, checks `html[lang]`, the title, the button label,
+the search placeholder and `localStorage`, and switches back to Chinese.
 
 To use the shell with a custom engine build, serve `build/web/`; to develop the
 shell alone, serve `web/` (`python3 -m http.server 8001 -d web`).
@@ -500,7 +520,8 @@ It exits `2` when Python Playwright is missing and `3` when the site itself is
 unreachable, which keeps a flaky network from looking like a shell bug.
 
 - **API test** (`tools/web_test/web_api_test.mjs`) — module load, version,
-  manifest probe, error paths, `hello.jar` render, screen-size and speed options,
+  manifest probe, error paths, `hello.jar` render, screen-size, device-profile
+  and speed options,
   keyboard input, pause/resume, save/load round-trip and a rejected load,
   restart-after-stop, the `njw_stats()` counters (heap sanity, frames, paints,
   bytecodes), audio on `tests/fixtures/audiodemo.jar`, and the
@@ -515,7 +536,7 @@ unreachable, which keeps a flaky network from looking like a shell bug.
   `午夜台球圣诞中文版_8677.jar` installs its `Canvas` in the MIDlet constructor
   and starts its game thread there, which is what caught the runner skipping
   `startApp()`.
-- **Browser test** (`tools/web_test/web_browser_test.mjs`, 44 checks) — serves
+- **Browser test** (`tools/web_test/web_browser_test.mjs`, 46 checks) — serves
   `build/web/` on an ephemeral port and drives the real shell in headless Firefox
   through Playwright: the real engine (`kind=wasm`, API 1, runtime 0.5.7),
   zh-CN UI, import `hello.jar` → metadata and icon in IndexedDB, 240×320
@@ -545,6 +566,10 @@ unreachable, which keeps a flaky network from looking like a shell bug.
   picking 30 fps, leaving, reloading the page and starting the same title: the
   game record keeps the cap, the select shows it again and the pump rate
   follows it. Another check
+  picks the Nokia 6230 device profile in an isolated context: the engine
+  receives `NJW_OPT_DEVICE`, the record keeps the choice through a restart, a
+  reload and a same-JAR re-import, and a second title stays on auto. Another
+  check
   does the same round-trip for the game speed: 100 % → 200 % is applied to the
   engine immediately, stored on the game record, and the reloaded launch comes
   back at 200 %.
@@ -608,8 +633,8 @@ unreachable, which keeps a flaky network from looking like a shell bug.
   network.
 
 Measured on the reference build (Emscripten 7.0.0, `include/nj2me/nj_web.h`
-0.5.7): the API suite passes **36/36 checks in 0.4 s**, the corpus suite
-**47/47 checks (42 titles) in 8.7 s**, the browser suite **45/45 checks in about
+0.5.7): the API suite passes **37/37 checks in 0.4 s**, the corpus suite
+**47/47 checks (42 titles) in 8.7 s**, the browser suite **46/46 checks in about
 40–65 s** (a loaded host slows the page test down; every check is bounded), the
 perf suite **9/9 checks in about 0.5 s**, and the live test **7/7 checks in
 about 8 s** against the deployed demo — `tools/check_web.sh --all` is

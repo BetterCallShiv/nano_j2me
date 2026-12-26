@@ -17,14 +17,15 @@ the pass repeated unless the code path it exercised changed.
 | CLDC 1.0 | implemented — the runtime is a superset; class files with major version 45–48 load unchanged |
 | MIDP 2.0 (JSR 118) | implemented, see the API table below |
 | MIDP 1.0 | implemented — every 1.0 call exists in 2.0 |
-| JSR 75 (FileConnection/PIM) | `FileConnection`, sandboxed to `--fs-dir`, and `RecordStore`.  The PIM half is present with an **empty** contact store, which is what a fresh phone answers: `PIM.getInstance().openPIMList(CONTACT_LIST, mode)` returns a `ContactList` whose `isSupportedField()` is false for every field and whose `items()` is an empty `Enumeration`; a list type with no store (`EVENT_LIST`, `TODO_LIST`) raises `PIMException` and an unknown mode `IllegalArgumentException`.  Contact values, field labels, write-back and the vCard/vCal serial formats are not implemented (there is no store to configure yet).  The connection-security types are declared too: `HttpsConnection`, `SecurityInfo`, `SecureConnection` and `javax.microedition.pki.Certificate`.  `Connector.open("https://...")` returns an `HttpsConnection` and an `http://` connection is **not** one (two implementation classes, because a built-in class can spell only one is-a), and `getSecurityInfo()` raises `IOException` - JSR 75's answer for "the security information is not available" - because the port's `http_request` hook does not expose the TLS session.  `ssl://` is still refused by name: the type existing is not a promise that TLS is available.  `FileConnection` answers like a phone's file system rather than a stub: every method on a closed connection throws `ConnectionClosedException` (it used to keep operating, so `delete()` after `close()` really deleted the file), `READ` connections refuse `create()`/`mkdir()`/`delete()` and `WRITE`-only ones refuse the metadata queries and `openInputStream()`, `getName()` keeps a directory's trailing slash, `fileSize()` is -1 for a missing file and throws `IOException` for a directory, `lastModified()` is 0 when the file is missing, `availableSize()` reports the volume's free space rather than the file's own length, and `canRead()`/`canWrite()` ask `access()`; `tests/test_fs.c` holds 132 checks over those rules.  Two pre-existing deviations are recorded rather than silently changed: `FileConnection.truncate(len)` with `len` larger than the file is a no-op where JSR 75 asks for `IllegalArgumentException` (the project's own tests assert "never extend"), and `totalSize()`/`usedSize()`/`directorySize()` are absent from the builtin class table, so calls report `NoSuchMethodError`; adding builtin methods changes the saved-state ABI hash, so it waits for a migration decision.  A 12-scenario storage-failure matrix (ENOSPC, read-only, `kill -9` mid-save, `install -r` upgrade, signature mismatch) produces JSR 75/120 exception types with no crash, ANR or silent truncation (`docs/notes/2026-11-03-android-storage.md`) |
+| JSR 75 (FileConnection/PIM) | `FileConnection`, sandboxed to `--fs-dir`, and `RecordStore`.  The PIM half is present with an **empty** contact store, which is what a fresh phone answers: `PIM.getInstance().openPIMList(CONTACT_LIST, mode)` returns a `ContactList` whose `isSupportedField()` is false for every field and whose `items()` is an empty `Enumeration`; a list type with no store (`EVENT_LIST`, `TODO_LIST`) raises `PIMException` and an unknown mode `IllegalArgumentException`.  Contact values, field labels, write-back and the vCard/vCal serial formats are not implemented (there is no store to configure yet).  The connection-security types are declared too: `HttpsConnection`, `SecurityInfo`, `SecureConnection` and `javax.microedition.pki.Certificate`.  `Connector.open("https://...")` returns an `HttpsConnection` and an `http://` connection is **not** one (two implementation classes, because a built-in class can spell only one is-a), and `getSecurityInfo()` raises `IOException` - JSR 75's answer for "the security information is not available" - because the port's `http_request` hook does not expose the TLS session.  `ssl://` is still refused by name: the type existing is not a promise that TLS is available.  `FileConnection` answers like a phone's file system rather than a stub: every method on a closed connection throws `ConnectionClosedException` (it used to keep operating, so `delete()` after `close()` really deleted the file), `READ` connections refuse `create()`/`mkdir()`/`delete()` and `WRITE`-only ones refuse the metadata queries and `openInputStream()`, `getName()` keeps a directory's trailing slash, `fileSize()` is -1 for a missing file and throws `IOException` for a directory, `lastModified()` is 0 when the file is missing, `availableSize()` reports the volume's free space rather than the file's own length, and `canRead()`/`canWrite()` ask `access()` where the host has it.  `truncate(len)` with `len` at or beyond the file's current byte count returns without changing the file, as JSR 75 specifies (negative offsets still raise `IllegalArgumentException`; the tests assert the file never extends).  `isOpen()`, `totalSize()`, `usedSize()` and `directorySize(boolean)` are implemented: the size queries report volume/directory bytes and return -1 for a missing or inaccessible target; `setFileConnection()` changes the connection to an existing child or `..` inside the sandbox; `setReadable()`/`setWritable()` apply `chmod` where the host has it and are accepted no-ops elsewhere; `setHidden()` is accepted and ignored because no hidden attribute is exposed (JSR 75 allows that).  The three methods appended to the builtin class table are accepted from saved-state snapshots with the previous 29-method FileConnection layout by `legacy_method_prefix()` in `src/core/nj_save.c`.  `tests/test_fs.c` holds 194 checks over those rules.  A 12-scenario storage-failure matrix (ENOSPC, read-only, `kill -9` mid-save, `install -r` upgrade, signature mismatch) produces JSR 75/120 exception types with no crash, ANR or silent truncation (`docs/notes/2026-11-03-android-storage.md`) |
 | JSR 82 (Bluetooth) | implemented, on ten port hooks (`nj_port.bt_*`): `LocalDevice`, `DiscoveryAgent.startInquiry`/`searchServices`, `UUID`, `DeviceClass`, `DataElement`, `ServiceRecord`, `RemoteDevice`, and RFCOMM `btspp://` / L2CAP `btl2cap://` connections both ways — a client through `bt_connect`, a server through `bt_listen/accept/read/write`. Any of the hooks may be NULL, and then that URL is refused by name. With no hooks at all (or a radio the port cannot reach) every operation raises `BluetoothStateException`, because a MIDlet that is told "no radio" keeps working and one that is told "no such class" does not. `DataElement` covers the int/boolean/String/UUID/sequence types; `L2CAPConnection` is a byte stream with the default 672-byte MTU |
-| JSR 256 (Sensor) | implemented: `findSensors`, `getSensorConnection`, channels, measurement ranges and data listeners, with the sensors themselves supplied by the port (`nj_port.sensor_list/open/read/close`). A port that has none reports none. Conditions are not evaluated — `addCondition` raises `UnsupportedOperationException` — and availability push answers `false` |
+| JSR 256 (Sensor) | `findSensors` lists sensors supplied by the port. `Connector.open(info.getUrl())` supports exact sensor URLs and returns one `Data` per channel for polling and listeners. The legacy `SensorManager.getSensorConnection` extension keeps its packed sample. Channel metadata includes `Unit`, the decimal scale exponent, double-precision measurement ranges and an optional numeric sampling rate. A port without sensors returns an empty list. Conditions and availability push are unsupported. |
 | JSR 120/205 (messaging) | classes present; connections refuse the same way |
 | Samsung `com.samsung.util.SM`/`SMS` | the vendor short-message helper three corpus titles use (`三国塔防－曹操传_1610`, `宠物王国2紫_5550`, `魂斗罗3代-完全版_3784`): `SM` is a value object that keeps its data and destination, `SMS.isSupported()` answers `false` (no SMS transport here) and `SMS.send()` raises the `IOException` the Samsung API declares.  Nothing is fabricated as sent |
-| JSR 135 (Mobile Media) | tone and sampled PCM playback, WAV from a stream or a JAR resource, MIDI rendered by the runtime itself (or by the platform's synthesizer through the port's MIDI hooks), AMR narrowband decoded by the runtime itself, and video: H.263 and MPEG-4 Part 2 movies inside MP4/3GP build a Player, and `VideoControl` in `USE_DIRECT_VIDEO` mode draws the decoded frames over the MIDlet's Canvas (1942空战 and Doom 3 play their intros). MP3, AAC and anything else the platform can decode arrive through `nj_port.audio_decode`, which is what the Android port does with MediaCodec.  `TempoControl` and `RateControl` are real on a MIDI Player: the renderer's tick->sample map is scaled (milli-beats per minute, or milli-rate) and the position is kept, so slowing the music down does not restart it; a platform-synthesizer Player answers them too - the first call moves the song into the runtime's renderer at the position the synth had reached, which is the only way to honour a tempo a MediaPlayer cannot be told |
+| JSR 135 (Mobile Media) | `StopTimeControl` is implemented on every Player: `getStopTime()` defaults to `RESET` (`Long.MAX_VALUE`), `setStopTime()` schedules a stop and a negative value raises `IllegalArgumentException`, and the pump/seek/start paths stop a playing Player when its media time reaches the stop time (control factory, `getControls()` and the `stopped` event included).  The rest: tone and sampled PCM playback, WAV from a stream, a JAR resource or a `resource://` locator, MIDI rendered by the runtime itself (or by the platform's synthesizer through the port's MIDI hooks), AMR narrowband decoded by the runtime itself, and video: H.263 and MPEG-4 Part 2 movies inside MP4/3GP build a Player, and `VideoControl` in `USE_DIRECT_VIDEO` mode draws the decoded frames over the MIDlet's Canvas (1942空战 and Doom 3 play their intros). MP3, AAC and anything else the platform can decode arrive through `nj_port.audio_decode`, which is what the Android port does with MediaCodec.  `TempoControl` and `RateControl` are real on a MIDI Player: the renderer's tick->sample map is scaled (milli-beats per minute, or milli-rate) and the position is kept, so slowing the music down does not restart it; a platform-synthesizer Player answers them too - the first call moves the song into the runtime's renderer at the position the synth had reached, which is the only way to honour a tempo a MediaPlayer cannot be told |
 | JSR 184 (Mobile 3D Graphics) | the classes, the scene graph, the transform maths, a `.m3g` container parser, the member surface real titles use, and a software rasteriser with a depth buffer, perspective-correct texturing (nearest, bilinear, and a level chain built from the image for minified surfaces), back-face culling and per-vertex lighting — all behind `NJ_ENABLE_M3G`. `浴火银河2完整版_7689` renders its 3D scenes through it (thousands of triangles, `tris=` in `--stats`), and `3D拉力赛-进化汉化版_6366` now draws its race with blue sky and mountains, textured road and markings, rear car livery and the HUD: 120,397 triangles in 2,700 paced frames, including acceleration and steering (`docs/images/rally3d-race.png`); the rest of the collected titles keep their 3D behind menus, so each of them is judged by its 2D interface (see below).  Caller-controlled indices are bounded where the renderer's fixed tables are: `Graphics3D.setLight()`/`getLight()` past the 16-light table throw `IndexOutOfBoundsException` (a `setLight(Integer.MAX_VALUE, ...)` used to overflow a signed multiply and OOME), `Mesh.setAppearance()` outside the submesh count is refused instead of growing a ghost submesh, and a closed `FileConnection` no longer operates on its file.  `Background` images now follow JSR 184's coverage rules: `setImage()` resets the crop to the whole image (a stale 0x0 crop used to skip the blit entirely, which real titles that bind an image and never call `setCrop` relied on accidentally), BORDER leaves the background colour outside the source, REPEAT tiles, and the image is drawn only as part of colour clearing.  ALPHA / LUMINANCE / LUMINANCE_ALPHA textures are widened to RGBA once per image (MODULATE exact, LUMINANCE/LUMINANCE_ALPHA under REPLACE exact, ALPHA under REPLACE keeps the widened white instead of the fragment colour), and the declared-but-unseeded JSR 184 constants (Material flags, Fog modes, KeyframeSequence and AnimationTrack enums) are seeded; the member audit reports the surface complete at 30/30 classes with a 41-constant gap that would need an append-only saved-state migration (`docs/notes/2026-11-03-background-coverage.md`, `2026-11-02-m3g-api-gaps.md`) |
 | Mascot Capsule Micro3D v3 | behind `NJ_ENABLE_MASCOT`: MBAC model loading, MTRA skeletal animation, indexed BMP textures, fixed-point transforms, lighting, depth-sorted deferred rendering and primitive drawing. Devil May Cry reaches interactive combat; see the replay evidence and command-list limitations below |
+| Vodafone V10 J3D (`com.vodafone.v10.graphics.j3d`) | behind `NJ_ENABLE_MASCOT`: `Graphics3D` plus `Vector3D`, `AffineTrans`, `Figure`, `ActionTable`, `FigureLayout`, `Texture`, `Light`, `Effect3D` and `Util3D`. The classes subclass the Micro3D objects and reuse its loaders, transforms, lighting and rasterizer; `Graphics` implements the six-method `Graphics3D` interface without storing new state. `3DBoxing` renders its arena. `render*`/`draw*` calls execute immediately per call (a short-lived Micro3D `Graphics3D` is bound, used and released), so there is no deferred queue; command-list and primitive coverage inherit the Micro3D subset and limitations below |
 
 A missing class or member raises a named linkage error. A present member does
 not guarantee complete behavior: some optional APIs still contain stubs, and
@@ -46,6 +47,39 @@ verifier is needed because an interpreter cannot be talked into memory
 unsafety the way a JIT can — but every array access, cast and stack-depth
 assumption is still checked at run time, so malformed input raises a Java error
 rather than corrupting C state.
+
+The built-in class table defaults to `NJ_MAX_CLASSES=1024` in
+`include/nj2me/nj_config.h`, up from 512. A shipped title that declares 235
+classes exhausted the 512-entry table once the runtime's built-in classes were
+loaded, and the loader reported a misleading `NoClassDefFoundError` for a class
+that was present in the JAR; 1024 covers the largest measured title with room
+to spare. A port can lower the value at compile time, trading one large title
+for a smaller table.
+
+Runtime-created primitive arrays carry the class of their array type. The
+results of `String.toCharArray()`, `String.getBytes()` and similar helpers are
+therefore real `char[]`/`byte[]` values for `checkcast`, `instanceof` and
+inherited `Object` methods; older builds created them without a class, so a
+title that stored one in a `Vector` and cast it back raised
+`ClassCastException`. `tests/arrcls/ArrClsDemo` (`tools/check_arrcls.sh`)
+covers this.
+
+Built-in classes normally shadow same-named classes in a MIDlet JAR, which is
+what lets vendor stubs coexist with the runtime's implementations. One narrow
+exception exists for Moto titles that bundle both
+`com/nokia/mid/ui/FullCanvas` and `com/hellomoto/fullscreen/FullCn` with the
+JAR's `FullCanvas` extending `FullCn`: the JAR's `FullCanvas` then replaces
+the built-in for that VM. Other JAR/built-in name collisions keep the normal
+built-in-first precedence. See
+[the FullCanvas override note](notes/2026-12-26-fullcanvas-override.md).
+
+## Resource lookup
+
+Some shipped titles name JAR resources with Windows separators, for example
+`resource:GameAPI_Demo\res\title.bin` and `a\res\all.img`. `nj_app_has_resource`
+and `nj_app_resource` normalize `\` to `/` and fall back to the literal
+spelling, so both forms reach the same entry. Class lookup and archive entry
+names are unchanged.
 
 ## Verified titles
 
@@ -737,6 +771,22 @@ Full write-up, backtrace, hashes and the boundaries:
 
 ## API coverage
 
+### Vendor APIs
+
+The vendor families below exist because shipped games link them. Their public
+signatures come from the observed class files; behavior follows the reference
+API contracts, with the inactive hardware surfaces documented here instead of
+silently claiming success. The 2026-12-25 corpus pass and its evidence are in
+[the corpus-gap note](notes/2026-12-25-corpus-gaps-and-vendor-apis.md).
+
+| Family | Surface | Behavior |
+|---|---|---|
+| Siemens `com.siemens.mp.*` | `game` cells/layers/sprites/tiled backgrounds, `GraphicObject`/`GraphicObjectManager`, `ExtendedImage`, `Melody`/`MelodyComposer`, `Sound`, `ui.Image`, `io.File`/`Connection`/`SMS`, `media.*`, `NotAllowedException` | The 2D classes use the MIDP graphics pipeline; `ExtendedImage` handles 1 bpp and 2 bpp bitmaps, including clipped `setPixels`; audio uses the MIDP media pipeline; IO and SMS use the port hooks; media wrappers delegate to JSR 135. Calls whose handset service does not exist return the API's declared false/no-op value. |
+| Vodafone `com.vodafone.v10.*` | `DeviceControl`, `sound.{Sound,SoundPlayer,SoundTrack}`, `graphics.j3d.*`, listener interfaces | `DeviceControl.getDefaultDeviceControl()` returns a singleton. Battery and field intensity report 100, key state reports 0; vibration forwards to the port vibration hook for up to 2 s, backlight and eight-direction reports succeed, and an unknown device raises `IllegalStateException`. Listener registration and the sound wrapper are accepted no-ops; `SoundPlayer.disposeTrack()` is a no-op. The J3D graphics classes are described in the Mascot Capsule row above. |
+| RIM/BlackBerry `net.rim.device.api.system` | `Application`, `KeyListener`, `KeypadListener`, `TrackwheelListener`, `GlobalEventListener` | `Application.getApplication()` returns a singleton; `invokeLater(Runnable)` runs the runnable directly on the VM thread (there is no RIM event thread, so ordering is preserved synchronously); add/remove listener calls are no-ops and input still arrives through MIDP. The documented status constants are present. |
+| Samsung `com.samsung.util` | `AudioClip` | `isSupported()` answers true, `isRunning()` false, and play/pause/resume/stop/close accept calls without producing audio. This is the implemented API surface for titles that link it; the implementation does not claim an audio device exists. |
+| Sprint PCS, Nokia UI, Motorola, Immersion | existing carrier/media, Nokia UI, `com.motorola.multimedia.Vibrator`, `com.mot.iden.multimedia.Vibrator` and `com.immersion.VibeTonz` surfaces | Nokia UI and the vibrator classes use the documented UI/vibration hooks where available; `com.mot.iden.multimedia.Vibrator.vibratorOff()` is accepted as a no-op; the carrier and Immersion compatibility surfaces keep their existing behavior. See [docs/VERIFICATION.md](VERIFICATION.md). |
+
 ### Streaming XML (optional SAX subset)
 
 `NJ_ENABLE_SAX=1` provides `SAXParserFactory.newInstance()`,
@@ -1117,18 +1167,18 @@ gitignored for that reason.
 
 ## javax.microedition.media
 
-Implemented, and tested end to end by `tests/test_audio.c` (70 assertions)
+Implemented, and tested end to end by `tests/test_audio.c` (80 assertions)
 driving `tests/fixtures/audiodemo.jar`, built by `tools/make_audio_jar.sh`;
 the decoder itself by `tests/test_amr.c` (119 assertions).
 
 | | |
 |---|---|
-| `Manager` | `createPlayer(InputStream,String)`, `createPlayer(String)` (standard `device://tone` locator and legacy `tone://`), `getSupportedContentTypes/Protocols`, `playTone(note,duration,volume)` (validates note 0..127 / duration > 0, clamps volume 0..100, asynchronous), `TONE_DEVICE_LOCATOR`; the legacy `TONE_STOP`/`TONE_BLOCKING`/`TONE_CONSTANT_DURATION` fields remain for binary compatibility |
+| `Manager` | `createPlayer(InputStream,String)`, `createPlayer(String)` (standard `device://tone` locator, legacy `tone://`, and `resource://` JAR entries), `getSupportedContentTypes/Protocols`, `playTone(note,duration,volume)` (validates note 0..127 / duration > 0, clamps volume 0..100, asynchronous), `TONE_DEVICE_LOCATOR`; the legacy `TONE_STOP`/`TONE_BLOCKING`/`TONE_CONSTANT_DURATION` fields remain for binary compatibility |
 | `Player` | the full state machine, `realize`/`prefetch`/`start`/`stop`/`deallocate`/`close`, `setLoopCount`, `getState`/`getDuration`/`getMediaTime`, `add`/`removePlayerListener`, `getControl(s)` |
 | `PlayerListener` | `started`, `stopped`, `closed`, with the event strings interned so the reference comparison the javadoc recommends actually works |
 | `ToneControl` | JSR-135 parsing: 2-byte `[type,data]` pairs (version/tempo/resolution, notes/rests, volume, blocks, repeat/play-block); the legacy project big-endian length + note/duration triples form is still accepted; malformed input is refused at `realize()` rather than mid-frame |
 | `VolumeControl` | `setLevel`/`getLevel`/`setMute`/`isMuted` |
-| WAV | RIFF/WAVE PCM, 8- and 16-bit, mono and stereo, from a stream or a JAR resource. Behind `NJ_ENABLE_WAV`, on by default; `=0` hands a WAV to `nj_port.audio_decode` instead |
+| WAV | RIFF/WAVE PCM, 8- and 16-bit, mono and stereo, from a stream, a JAR resource or a `resource://` locator. Behind `NJ_ENABLE_WAV`, on by default; `=0` hands a WAV to `nj_port.audio_decode` instead |
 | AMR | AMR-NB (`#!AMR`) speech in all eight modes, 4.75–12.2 kbit/s, decoded by the runtime itself into 8 kHz mono PCM — no host codec, no dependency. `nj_port.audio_decode` is offered the file first, so a platform with its own AMR codec wins; behind `NJ_ENABLE_AMR`, on by default, and `=0` removes the built-in decoder, leaving the port hook and then a refusal by name. AMR-WB has no built-in decoder at all and is refused by name |
 | MIDI | Standard MIDI Files, type 0 and 1, played by the runtime's own synthesiser: 16 timbres, channel volume (CC7) and expression (CC11), pitch bend, sustain pedal, channel 10 percussion, 44.1 kHz mono or stereo on hosted ports (22.05 kHz on constrained ports). A file that contains a second `MThd` chunk is two files glued together and only the first is played — every other player does the same, and merging them lets the second file's tempo land on tick 0 |
 | `MIDIControl` | all of it: `setChannelVolume`/`getChannelVolume`, `setProgram`, `getProgram` (both spellings), `shortMidiEvent`, `longMidiEvent`, `getBankList`, `getProgramList`, `getProgramName`, `getKeyName`, `isBankQuerySupported`. It is offered for a MIDI `Player` only, and works whether the platform's synth or the runtime's renderer is playing |
@@ -1186,8 +1236,10 @@ covers the runtime path, and `tests/test_midi.c` asserts among other things that
 a glued second sequence is ignored rather than merged.
 
 **Not implemented, and refused by name rather than silently:** `http://` and
-`rtsp://` raise `MediaException` naming the protocol, as does AMR wideband. There
-is no video, no audio capture, and no custom controls beyond the two above.
+`rtsp://` raise `MediaException` naming the protocol, as does AMR wideband.
+`resource://` is a JAR locator, not a network protocol: a missing entry raises
+`ConnectionNotFoundException` naming the URL, as `Connector` does. There is no
+video, no audio capture, and no custom controls beyond the two above.
 
 **The headless port records sound instead of playing it** - tone calls, tones
 offered, stops, PCM opens, frames accepted, device format - so a test can assert
@@ -1354,7 +1406,7 @@ substitute a hardware decoder; see [PORTING.md](PORTING.md).
 | PNG | yes | all colour types, bit depths 1–16, Adam7 interlacing, `tRNS`. `NJ_ENABLE_PNG=0` removes it and leaves an actionable refusal |
 | JPEG | yes by default | a software baseline decoder; `NJ_ENABLE_JPEG=0` leaves an actionable refusal instead |
 | GIF | yes | first frame only, as MIDP expects. `NJ_ENABLE_GIF=0` removes it |
-| BMP | no | never built in; a provider can be installed |
+| BMP | yes | uncompressed 1/4/8/16/24/32 bpp, palette, `BI_BITFIELDS` masks (including V4/V5 and alpha), RLE4/RLE8, bottom-up and top-down. `NJ_ENABLE_BMP=0` removes it and leaves an actionable refusal |
 | WebP | no | never built in; a provider can be installed |
 | WBMP | no | never built in; a provider can be installed |
 
@@ -1366,16 +1418,18 @@ to hand to a hardware block.
 a build can use either:
 
 * *Cut it out.* `NJ_ENABLE_PNG`, `NJ_ENABLE_JPEG`, `NJ_ENABLE_GIF`,
-  `NJ_ENABLE_INFLATE` (DEFLATE, used by every zip entry and by PNG's IDAT),
+  `NJ_ENABLE_BMP`, `NJ_ENABLE_INFLATE` (DEFLATE, used by every zip entry and by PNG's IDAT),
   `NJ_ENABLE_WAV`, `NJ_ENABLE_AMR` and `NJ_ENABLE_MIDI` are CMake variables and
   `-D` defines, all on by default. Switching one off removes its code and
   leaves the runtime saying *which* format it cannot read rather than
   mis-detecting the file, so a MIDlet can fall back to another asset.
 * *Replace it.* A port registers a provider through `nj_port.install_codecs`
-  (see [PORTING.md](PORTING.md)) and the registry prefers it over the built-in
-  decoder. The Android port does exactly this for BMP and WebP, which nothing
-  in this runtime can read, and for PNG/JPEG/GIF/AMR/MP3/AAC once the built-in
-  decoder is cut.
+  (see [PORTING.md](PORTING.md)); a provider above `NJ_CODEC_PRIO_BUILTIN`
+  shadows the built-in decoder, while one below it answers only for formats
+  with no built-in decoder (WebP) or whose built-in was cut. The Android port
+  registers `BitmapFactory` at priority `-1`, which supplies WebP and BMP when
+  `NJ_ENABLE_BMP=0`, and PNG/JPEG/GIF/AMR/MP3/AAC once the corresponding
+  built-in decoder is cut.
 
 The two compose: cut the built-in decoder, and the platform's provider answers
 instead of a refusal.
@@ -3719,12 +3773,9 @@ per API family:
   present (`drawImage`, `drawPixels`, `drawPolygon`, `drawTriangle`,
   `fillPolygon`, `fillTriangle`, `getAlphaComponent`, `getPixels`,
   `setARGBColor`, `getNativePixelFormat`).
-- **JSR-256 (sensors)**: the library compiles but there is no sensor hardware,
-  so availability push never fires and the condition methods raise
-  `UnsupportedOperationException` - which the specification allows precisely
-  when `isConditionPushSupported()` is false, and which our code reports as
-  false.  None of the 395 titles in `tests/games` references
-  `javax/microedition/sensor` at all, so nothing in the corpus depends on it.
+- **JSR-256 (sensors)** depends on the port's sensor hooks. Availability
+  push never fires and `addCondition` raises `UnsupportedOperationException`.
+  Both push capability checks return `false`.
 
 The practical conclusion: the remaining work is behavioural fidelity rather
 than missing members, which is why the last rounds spent their time on
@@ -3875,8 +3926,7 @@ RAM/ROM neutral, run the regressions and document it".  State at the end:
   fixed random seed and a shared clock).
 - No SDL2, real-device, audio-listening or long-soak testing in this branch.
 - JSR-75 (file system) and JSR-82 (Bluetooth) remain capability gaps by
-  design; JSR-256 sensors compile but have no hardware, and no corpus title
-  uses them.
+  design in that test configuration. Sensor availability depends on the port.
 
 That is the honest boundary: the compatibility work is evidence-backed at the
 level of API, exceptions, corpus runs and same-scene pixels, and unproven at
@@ -5030,3 +5080,20 @@ resumed run plays the remaining tail instead of skipping it; the muted window
 is silent in the host capture.  Full ctest 122/122.  Evidence:
 `.local-tools/debug-runs/android-audio-probe-20261028/`; mechanism note:
 `docs/notes/2026-10-28-volume-and-media-time.md`.
+
+## 2026-12-25 Extra2 corpus fixes
+
+- `Form(String, null Item[])` is valid and creates an empty form (JSR 118;
+  J2ME-Loader's `Form.java` documents the same null-array case). The runtime
+  no longer raises `NullPointerException` for Pro Mahjong's call.
+- `DirectGraphics.getNativePixelFormat()` describes the display's native
+  format. It no longer reports the internal ARGB8888 store of a mutable
+  Image, which made Racing Rescue pass 8888 to `short[]` `getPixels` and get
+  `IllegalArgumentException`. On the normal RGB565 builds it returns 565.
+- Invalid Nokia `com.nokia.mid.sound.Sound` tone data does not throw from the
+  constructor: it leaves the Sound in `SOUND_UNINITIALIZED` (state 3), which
+  is what Jungle Commando's resource-text payload expects. Null data and
+  unsupported format types still raise their original exceptions.
+
+The extra2 launch scan and the remaining title-side failures are recorded in
+[the extra2 fixes note](notes/2026-12-25-extra2-scan-and-fixes.md).

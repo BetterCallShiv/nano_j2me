@@ -47,13 +47,15 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
     private int screenH = JarStore.DEF_H;
 
     /* The game being set up, or null when the editor was opened on its own
-     * (the library's ⋮ menu): keys are global, a picture position is not. */
+     * (the library's ⋮ menu) to edit the shared keys and picture. */
     private JarStore.Entry entry;
     private String jarName;
 
     private int viewMode = PictureFit.MODE_INT;
     private float viewZoom = 1f;
     private float viewPanX, viewPanY;
+    private boolean pictureEdited;
+    private boolean resetSharedPicture;
     private int detW, detH;
     /** Published by the frame on every draw, so a drag can be clamped. */
     private float maxPanX, maxPanY;
@@ -103,7 +105,7 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
             p.setColor(Color.WHITE);
             p.setTextAlign(Paint.Align.CENTER);
             p.setTextSize(Math.max(16f, Math.min(w, h) * 0.030f));
-            canvas.drawText(screenW + "x" + screenH + " 游戏画面", w / 2f,
+            canvas.drawText(screenW + "x" + screenH + Loc.t(" 游戏画面"), w / 2f,
                     t + fit.h / 2f, p);
             p.setTextSize(Math.max(12f, Math.min(w, h) * 0.023f));
             p.setColor(Color.argb(230, 255, 220, 120));
@@ -131,6 +133,16 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
             viewPanY = entry.panY;
             detW = entry.detW;
             detH = entry.detH;
+            setRequestedOrientation(entry.orientation.requestFor(screenW, screenH));
+        }
+        if (entry == null || !entry.viewSet) {
+            PadConfig.Picture shared = PadConfig.Picture.load(this);
+            if (shared != null) {
+                viewMode = shared.mode;
+                viewZoom = shared.zoom;
+                viewPanX = shared.panX;
+                viewPanY = shared.panY;
+            }
         }
         work = PadConfig.forGame(this, jarName).copy();
         Ui.edgeToEdge(getWindow());
@@ -164,7 +176,7 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
         /* What the toolbar leaves behind when it is put away: a key the player
          * wants at the very top of the screen would otherwise sit under it. */
         barPill = new TextView(this);
-        barPill.setText("▾ 工具条");
+        barPill.setText(Loc.t("▾ 工具条"));
         Md3.overlayHandle(barPill, this);
         Md3.type(barPill, 12f, Md3.OVERLAY_TEXT, false);
         barPill.setPadding(dp(12), dp(6), dp(12), dp(6));
@@ -211,29 +223,29 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
             return;
         }
         LinearLayout box = Md3.body(this);
-        box.addView(Md3.title(this, "调整画面和按键"));
-        box.addView(Md3.supporting(this, "这一页同时管两件事：游戏画面放在哪，按键摆在哪。"),
+        box.addView(Md3.title(this, Loc.t("调整画面和按键")));
+        box.addView(Md3.supporting(this, Loc.t("这一页同时管两件事：游戏画面放在哪，按键摆在哪。")),
                 Md3.gap(this, 6));
-        box.addView(Md3.section(this, "画面", "拖动空白处移动 · 双指缩放"), Md3.gap(this, 16));
-        box.addView(Md3.section(this, "按键", "长按空白添加 · 拖动摆位置 · 双指按按键改大小"),
+        box.addView(Md3.section(this, Loc.t("画面"), Loc.t("拖动空白处移动 · 双指缩放")), Md3.gap(this, 16));
+        box.addView(Md3.section(this, Loc.t("按键"), Loc.t("长按空白添加 · 拖动摆位置 · 双指按按键改大小")),
                 Md3.gap(this, 16));
-        box.addView(Md3.section(this, "长按按键", "改键 / 复制 / 删除"), Md3.gap(this, 16));
-        box.addView(Md3.section(this, "滑杆", "按键在游戏里的透明度"), Md3.gap(this, 16));
-        box.addView(Md3.section(this, "淡黄框", "避开刘海 / 挖孔的可用区"), Md3.gap(this, 16));
-        box.addView(Md3.section(this, "工具条", "点 ▴ 收起来，点顶部「▾ 工具条」再打开"),
+        box.addView(Md3.section(this, Loc.t("长按按键"), Loc.t("改键 / 复制 / 删除")), Md3.gap(this, 16));
+        box.addView(Md3.section(this, Loc.t("滑杆"), Loc.t("按键在游戏里的透明度")), Md3.gap(this, 16));
+        box.addView(Md3.section(this, Loc.t("淡黄框"), Loc.t("避开刘海 / 挖孔的可用区")), Md3.gap(this, 16));
+        box.addView(Md3.section(this, Loc.t("工具条"), Loc.t("点 ▴ 收起来，点顶部「▾ 工具条」再打开")),
                 Md3.gap(this, 16));
-        box.addView(Md3.section(this, "≡ 菜单按钮", "拖到顺手的地方；压在工具条下面时先点 ▴ 收起工具条"),
+        box.addView(Md3.section(this, Loc.t("≡ 菜单按钮"), Loc.t("拖到顺手的地方；压在工具条下面时先点 ▴ 收起工具条")),
                 Md3.gap(this, 16));
 
         final CheckBox never = new CheckBox(this);
-        never.setText("不再提示");
+        never.setText(Loc.t("不再提示"));
         never.setTextColor(Md3.onSurface);
         never.setButtonTintList(android.content.res.ColorStateList.valueOf(Md3.primary));
         box.addView(never, Md3.gap(this, 16));
 
         Md3.show(new AlertDialog.Builder(this)
                 .setView(Md3.scroller(this, box))
-                .setPositiveButton("知道了", new DialogInterface.OnClickListener() {
+                .setPositiveButton(Loc.t("知道了"), new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int which) {
                         if (never.isChecked()) {
@@ -274,26 +286,34 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
         bar.setBackgroundColor(Md3.surfaceContainer);
         bar.setPadding(dp(6), dp(4), dp(6), dp(4));
 
-        bar.addView(button("布局", new View.OnClickListener() {
+        bar.addView(button(Loc.t("布局"), new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 layoutDialog();
             }
         }));
-        bar.addView(button("画面", new View.OnClickListener() {
+        bar.addView(button(Loc.t("画面"), new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 viewDialog();
             }
         }));
-        bar.addView(button("重置", new View.OnClickListener() {
+        bar.addView(button(Loc.t("重置"), new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                work.replaceWith(PadConfig.defaults());
+                work.replaceWith(PadConfig.defaults(pad.getWidth(), pad.getHeight()));
+                if (entry == null) {
+                    viewMode = PictureFit.MODE_INT;
+                    viewZoom = 1f;
+                    viewPanX = viewPanY = 0f;
+                    resetSharedPicture = true;
+                    pictureEdited = false;
+                    frame.invalidate();
+                }
                 refresh();
             }
         }));
-        bar.addView(button("保存", new View.OnClickListener() {
+        bar.addView(button(Loc.t("保存"), new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 save();
@@ -310,7 +330,7 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
                 pad.invalidate();
             }
         }));
-        bar.addView(button("取消", new View.OnClickListener() {
+        bar.addView(button(Loc.t("取消"), new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 confirmDiscard();
@@ -371,7 +391,7 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
 
     /** "≡开" while the handle is shown, "≡关" while it is hidden. */
     private String menuLabel() {
-        return work.menuVisible ? "\u2261\u5f00" : "\u2261\u5173";
+        return work.menuVisible ? Loc.t("\u2261\u5f00") : Loc.t("\u2261\u5173");
     }
 
     private TextView button(String label, View.OnClickListener click) {
@@ -400,6 +420,7 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
 
     @Override
     public void onViewGesture(float zoomFactor, float dx, float dy) {
+        pictureEdited = true;
         viewZoom *= zoomFactor;
         if (viewZoom < 0.25f) {
             viewZoom = 0.25f;
@@ -418,8 +439,8 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
     }
 
     private String viewText() {
-        return viewName(viewMode) + " " + zoomText() + " · 偏移 " + panText()
-                + " · 可挪 " + Math.round(maxPanX) + "/" + Math.round(maxPanY);
+        return viewName(viewMode) + " " + zoomText() + Loc.t(" · 偏移 ") + panText()
+                + Loc.t(" · 可挪 ") + Math.round(maxPanX) + "/" + Math.round(maxPanY);
     }
 
     private String panText() {
@@ -432,12 +453,12 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
 
     private static String viewName(int mode) {
         if (mode == PictureFit.MODE_FILL) {
-            return "铺满屏幕";
+            return Loc.t("铺满屏幕");
         }
         if (mode == PictureFit.MODE_AUTO) {
-            return "适配画面";
+            return Loc.t("适配画面");
         }
-        return "整数倍缩放";
+        return Loc.t("整数倍缩放");
     }
 
     /**
@@ -461,33 +482,35 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
         int n = modes.length + (adopt ? 3 : 2);
         String[] labels = new String[n];
         String[] hints = new String[n];
-        labels[0] = "整数倍缩放";
-        hints[0] = "默认，像素最清晰，边上留黑边";
-        labels[1] = "铺满屏幕";
-        hints[1] = "放到最大，不裁画面";
-        labels[2] = "适配画面";
-        hints[2] = "只画 MIDlet 真正画到的那块";
-        labels[3] = "微调位置";
-        hints[3] = "用方向按钮一点点挪";
-        labels[4] = "居中";
-        hints[4] = "偏移归零，缩放回到 1.0";
+        labels[0] = Loc.t("整数倍缩放");
+        hints[0] = Loc.t("默认，像素最清晰，边上留黑边");
+        labels[1] = Loc.t("铺满屏幕");
+        hints[1] = Loc.t("放到最大，不裁画面");
+        labels[2] = Loc.t("适配画面");
+        hints[2] = Loc.t("只画 MIDlet 真正画到的那块");
+        labels[3] = Loc.t("微调位置");
+        hints[3] = Loc.t("用方向按钮一点点挪");
+        labels[4] = Loc.t("居中");
+        hints[4] = Loc.t("偏移归零，缩放回到 1.0");
         if (adopt) {
-            labels[5] = "用 " + detW + "x" + detH + " 作为分辨率";
-            hints[5] = "端口测到的画布大小，下次启动生效";
+            labels[5] = Loc.t("用 ") + detW + "x" + detH + Loc.t(" 作为分辨率");
+            hints[5] = Loc.t("端口测到的画布大小，下次启动生效");
         }
         int checked = shown == modes[1] ? 1 : (shown == modes[2] ? 2 : 0);
-        Md3.chooser(this, Md3.IC_SCREEN, "游戏画面",
-                "当前：" + viewName(shown) + " " + zoomText() + " · 偏移 " + panText()
-                        + " · 可挪 ±" + Math.round(maxPanX) + "/±" + Math.round(maxPanY),
+        Md3.chooser(this, Md3.IC_SCREEN, Loc.t("游戏画面"),
+                Loc.t("当前：") + viewName(shown) + " " + zoomText() + Loc.t(" · 偏移 ") + panText()
+                        + Loc.t(" · 可挪 ±") + Math.round(maxPanX) + "/±" + Math.round(maxPanY),
                 labels, hints, checked, new Md3.Choice() {
                     @Override
                     public void picked(int which, AlertDialog d) {
                         if (which < modes.length) {
+                            pictureEdited = true;
                             viewMode = modes[which];
                         } else if (which == 3) {
                             nudgeDialog();
                             return;
                         } else if (which == 4) {
+                            pictureEdited = true;
                             viewZoom = 1f;
                             viewPanX = 0f;
                             viewPanY = 0f;
@@ -506,21 +529,21 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
         final int step = Math.max(4,
                 Math.round(Math.min(pad.getWidth(), pad.getHeight()) * 0.02f));
         LinearLayout box = Md3.body(this);
-        box.addView(Md3.title(this, "微调位置"));
+        box.addView(Md3.title(this, Loc.t("微调位置")));
         final TextView info = Md3.supporting(this, "");
         box.addView(info, Md3.gap(this, 6));
 
         LinearLayout grid = new LinearLayout(this);
         grid.setOrientation(LinearLayout.VERTICAL);
         grid.addView(nudgeRow(new String[] { null, "\u2191", null }, step, info));
-        grid.addView(nudgeRow(new String[] { "\u2190", "居中", "\u2192" }, step, info));
+        grid.addView(nudgeRow(new String[] { "\u2190", Loc.t("居中"), "\u2192" }, step, info));
         grid.addView(nudgeRow(new String[] { null, "\u2193", null }, step, info));
         box.addView(grid, Md3.gap(this, 12));
         updateNudge(info, step);
 
         Md3.show(new AlertDialog.Builder(this)
             .setView(Md3.scroller(this, box))
-            .setNegativeButton("关闭", null), this);
+            .setNegativeButton(Loc.t("关闭"), null), this);
     }
 
 
@@ -541,7 +564,7 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
                 row.addView(new View(this), lp);
                 continue;
             }
-            final boolean centre = "居中".equals(label);
+            final boolean centre = Loc.t("居中").equals(label);
             final float ax = "\u2190".equals(label) ? -step : ("\u2192".equals(label) ? step : 0f);
             final float ay = "\u2191".equals(label) ? -step : ("\u2193".equals(label) ? step : 0f);
             TextView t = new TextView(this);
@@ -551,6 +574,7 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
             t.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    pictureEdited = true;
                     if (centre) {
                         viewZoom = 1f;
                         viewPanX = 0f;
@@ -570,8 +594,8 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
     }
 
     private void updateNudge(TextView info, int step) {
-        info.setText("每步 " + step + " px · 可挪 ±" + Math.round(maxPanX)
-                + " / ±" + Math.round(maxPanY) + " px\n当前偏移 " + panText()
+        info.setText(Loc.t("每步 ") + step + Loc.t(" px · 可挪 ±") + Math.round(maxPanX)
+                + " / ±" + Math.round(maxPanY) + Loc.t(" px\n当前偏移 ") + panText()
                 + " · " + viewName(viewMode) + " " + zoomText());
     }
 
@@ -585,30 +609,52 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
         JarStore.write(this, entry);
         screenW = detW;
         screenH = detH;
-        toast("已改成 " + detW + "x" + detH + "，下次启动生效");
+        toast(Loc.t("已改成 ") + detW + "x" + detH + Loc.t("，下次启动生效"));
+    }
+
+    private void saveDefault() {
+        work.save(this);
+        // An automatic fit is specific to this canvas. Only share a position
+        // that the player actually picked, leaving other games free to auto-fit.
+        if (pictureEdited || (entry != null && entry.viewSet)) {
+            new PadConfig.Picture(viewMode, viewZoom, viewPanX, viewPanY).save(this);
+        } else if (resetSharedPicture) {
+            PadConfig.Picture.clear(this);
+        }
+        resetSharedPicture = false;
+        pictureEdited = false;
+        if (entry != null) {
+            // This action takes effect even if the player leaves via Back.
+            PadConfig.forgetGame(this, jarName);
+            entry.viewSet = false;
+            JarStore.write(this, entry);
+        }
     }
 
     private void save() {
-        if (jarName != null) {
-            PadConfig.saveForGame(this, jarName, work);
+        if (entry == null) {
+            saveDefault();
+            toast(Loc.t("已保存默认布局"));
         } else {
-            work.save(this);
-        }
-        if (entry != null) {
-            entry.viewMode = viewMode;
-            entry.zoom = viewZoom;
-            entry.panX = viewPanX;
-            entry.panY = viewPanY;
-            /* Saving from the editor counts as choosing the picture, even if
-             * the player only touched the keys: this screen shows the picture
-             * and the pad together, so they have seen what they are saving
-             * and the first-run fit must not move it later. */
-            entry.viewSet = true;
+            PadConfig.saveForGame(this, jarName, work, pad.getWidth(), pad.getHeight());
+            if (pictureEdited) {
+                entry.viewMode = viewMode;
+                entry.zoom = viewZoom;
+                entry.panX = viewPanX;
+                entry.panY = viewPanY;
+                entry.viewSet = true;
+            }
             JarStore.write(this, entry);
-            toast("已保存：按键和画面位置");
-        } else {
-            toast("已保存按键；画面位置要从小游戏的「调整」进来才会记住");
+            toast(Loc.t("已保存本游戏布局"));
         }
+        finish();
+    }
+
+    private void followDefault() {
+        PadConfig.forgetGame(this, jarName);
+        entry.viewSet = false;
+        JarStore.write(this, entry);
+        toast(Loc.t("本游戏已跟随默认布局"));
         finish();
     }
 
@@ -641,25 +687,25 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
     public void onKeyLongPress(final PadConfig.Key key) {
         LinearLayout box = Md3.body(this);
         box.addView(Md3.title(this, KeyCatalog.labelOf(key.code)));
-        box.addView(Md3.supporting(this, "这个按键要做什么"), Md3.gap(this, 6));
-        box.addView(rowAction(Md3.IC_KEYS, "改键", "换成别的 MIDP 按键", new Runnable() {
+        box.addView(Md3.supporting(this, Loc.t("这个按键要做什么")), Md3.gap(this, 6));
+        box.addView(rowAction(Md3.IC_KEYS, Loc.t("改键"), Loc.t("换成别的 MIDP 按键"), new Runnable() {
             @Override
             public void run() {
                 pickKey(key, 0, 0);
             }
         }), Md3.gap(this, 12));
-        box.addView(rowAction(Md3.IC_KEYS, key.code2 != 0 ? "改组合键" : "加组合键",
+        box.addView(rowAction(Md3.IC_KEYS, key.code2 != 0 ? Loc.t("改组合键") : Loc.t("加组合键"),
                 key.code2 != 0
-                        ? "现在是 " + KeyCatalog.labelOf(key.code) + " + "
+                        ? Loc.t("现在是 ") + KeyCatalog.labelOf(key.code) + " + "
                           + KeyCatalog.labelOf(key.code2)
-                        : "再选一个键，两颗一起按下",
+                        : Loc.t("再选一个键，两颗一起按下"),
                 new Runnable() {
             @Override
             public void run() {
                 pickCombo(key);
             }
         }), Md3.gap(this, 12));
-        box.addView(rowAction(Md3.IC_RENAME, "复制一个", "在旁边再放一个同样的键", new Runnable() {
+        box.addView(rowAction(Md3.IC_RENAME, Loc.t("复制一个"), Loc.t("在旁边再放一个同样的键"), new Runnable() {
             @Override
             public void run() {
                 work.keys.add(new PadConfig.Key(key.code,
@@ -669,7 +715,7 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
             }
         }));
         box.addView(Md3.divider(this));
-        box.addView(Md3.dangerRow(this, Md3.IC_DELETE, "删除这个键", new View.OnClickListener() {
+        box.addView(Md3.dangerRow(this, Md3.IC_DELETE, Loc.t("删除这个键"), new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (openBox != null) {
@@ -679,7 +725,7 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
                 refresh();
             }
         }));
-        showBox(box, "关闭");
+        showBox(box, Loc.t("关闭"));
     }
 
 
@@ -708,8 +754,9 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
         final int n = ids.length;
         final int saveIdx = n + mine.size();
         final int defIdx = saveIdx + 1;
-        String[] labels = new String[defIdx + 1];
-        String[] hints = new String[defIdx + 1];
+        final int followIdx = defIdx + 1;
+        String[] labels = new String[followIdx + (entry == null ? 0 : 1)];
+        String[] hints = new String[labels.length];
         int checked = -1;
         for (int i = 0; i < n; i++) {
             labels[i] = PadConfig.presetName(ids[i]);
@@ -719,16 +766,20 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
             }
         }
         for (int i = 0; i < mine.size(); i++) {
-            labels[n + i] = "我的布局：" + mine.get(i);
-            hints[n + i] = "自己存下来的这一套";
+            labels[n + i] = Loc.t("我的布局：") + mine.get(i);
+            hints[n + i] = Loc.t("自己存下来的这一套");
         }
-        labels[saveIdx] = "保存当前为…";
-        hints[saveIdx] = "起个名字，以后还能挑出来用";
-        labels[defIdx] = "设为默认布局";
-        hints[defIdx] = "以后新导入的游戏都先用这一套";
+        labels[saveIdx] = Loc.t("保存当前为…");
+        hints[saveIdx] = Loc.t("起个名字，以后还能挑出来用");
+        labels[defIdx] = Loc.t("设为默认布局");
+        hints[defIdx] = Loc.t("没有单独设置的游戏都使用这套按键和画面");
+        if (entry != null) {
+            labels[followIdx] = Loc.t("跟随默认布局");
+            hints[followIdx] = Loc.t("清除本游戏的按键和画面调整，返回游戏");
+        }
 
-        Md3.chooser(this, Md3.IC_KEYS, "悬浮按键布局",
-                "整套换掉现在的按键（当前：" + PadConfig.presetName(work.preset) + "）",
+        Md3.chooser(this, Md3.IC_KEYS, Loc.t("悬浮按键布局"),
+                Loc.t("整套换掉现在的按键（当前：") + PadConfig.presetName(work.preset) + Loc.t("）"),
                 labels, hints, checked, new Md3.Choice() {
                     @Override
                     public void picked(int which, AlertDialog d) {
@@ -749,13 +800,15 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
                                 work.applyPreset(p);
                                 pad.setConfig(work);
                                 pad.invalidate();
-                                toast("已用上「" + name + "」");
+                                toast(Loc.t("已用上「") + name + Loc.t("」"));
                             }
                         } else if (which == saveIdx) {
                             nameLayout();
+                        } else if (which == defIdx) {
+                            saveDefault();
+                            toast(Loc.t("已更新默认布局"));
                         } else {
-                            work.save(PadEditActivity.this);
-                            toast("以后新导入的游戏默认用这一套");
+                            followDefault();
                         }
                     }
                 });
@@ -764,28 +817,28 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
     /** Ask for a name and keep the current arrangement under it. */
     private void nameLayout() {
         final EditText input = new EditText(this);
-        input.setHint("比如「街机」「右手」");
+        input.setHint(Loc.t("比如「街机」「右手」"));
         Md3.field(input, this);
         LinearLayout box = Md3.body(this);
-        box.addView(Md3.title(this, "保存这套按键"));
-        box.addView(Md3.supporting(this, "存下来以后可以从「悬浮按键布局」里再挑出来"),
+        box.addView(Md3.title(this, Loc.t("保存这套按键")));
+        box.addView(Md3.supporting(this, Loc.t("存下来以后可以从「悬浮按键布局」里再挑出来")),
                 Md3.gap(this, 8));
         box.addView(input);
         Md3.show(new AlertDialog.Builder(this)
                 .setView(Md3.scroller(this, box))
-                .setPositiveButton("保存", new DialogInterface.OnClickListener() {
+                .setPositiveButton(Loc.t("保存"), new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int which) {
                         String name = input.getText().toString().trim();
                         if (name.length() == 0) {
-                            toast("没写名字，没保存");
+                            toast(Loc.t("没写名字，没保存"));
                             return;
                         }
                         PadConfig.saveLayout(PadEditActivity.this, name, work);
-                        toast("已保存「" + name + "」");
+                        toast(Loc.t("已保存「") + name + Loc.t("」"));
                     }
                 })
-                .setNegativeButton("取消", null), this);
+                .setNegativeButton(Loc.t("取消"), null), this);
     }
 
     /** A keycap's width for `u` short-side units - square on any window. */
@@ -814,14 +867,14 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
     private void pickCombo(final PadConfig.Key key) {
         final List<KeyCatalog.Item> items = KeyCatalog.items();
         String[] labels = new String[items.size() + 1];
-        labels[0] = "不要组合键";
+        labels[0] = Loc.t("不要组合键");
         for (int i = 0; i < items.size(); i++) {
-            labels[i + 1] = items.get(i).label + "　(" + items.get(i).code + ")";
+            labels[i + 1] = items.get(i).label + Loc.t("　(") + items.get(i).code + ")";
         }
         Md3.show(new AlertDialog.Builder(this)
             .setCustomTitle(Md3.headline(this,
-                    "和「" + KeyCatalog.labelOf(key.code) + "」一起按的键",
-                    "两颗键同一下同一起，MIDlet 会同时看到它们"))
+                    Loc.t("和「") + KeyCatalog.labelOf(key.code) + Loc.t("」一起按的键"),
+                    Loc.t("两颗键同一下同一起，MIDlet 会同时看到它们")))
             .setItems(labels, new DialogInterface.OnClickListener() {
                 @Override
                 public void onClick(DialogInterface d, int which) {
@@ -841,12 +894,12 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
         final List<KeyCatalog.Item> items = KeyCatalog.items();
         String[] labels = new String[items.size()];
         for (int i = 0; i < items.size(); i++) {
-            labels[i] = items.get(i).label + "　(" + items.get(i).code + ")";
+            labels[i] = items.get(i).label + Loc.t("　(") + items.get(i).code + ")";
         }
         Md3.show(new AlertDialog.Builder(this)
             .setCustomTitle(Md3.headline(this,
-                    existing == null ? "添加按键" : "改成哪个键",
-                    "括号里是 MIDlet 收到的按键编号"))
+                    existing == null ? Loc.t("添加按键") : Loc.t("改成哪个键"),
+                    Loc.t("括号里是 MIDlet 收到的按键编号")))
             .setItems(labels, new DialogInterface.OnClickListener() {
                 @Override
                 public void onClick(DialogInterface d, int which) {
@@ -869,16 +922,16 @@ public class PadEditActivity extends Activity implements PadView.EditListener, P
 
     private void confirmDiscard() {
         LinearLayout box = Md3.body(this);
-        box.addView(Md3.title(this, "放弃这次修改？"));
-        box.addView(Md3.supporting(this, "这一页的按键和画面位置都还没保存。"), Md3.gap(this, 6));
+        box.addView(Md3.title(this, Loc.t("放弃这次修改？")));
+        box.addView(Md3.supporting(this, Loc.t("这一页的按键和画面位置都还没保存。")), Md3.gap(this, 6));
         AlertDialog d = Md3.show(new AlertDialog.Builder(this)
-            .setPositiveButton("放弃", new DialogInterface.OnClickListener() {
+            .setPositiveButton(Loc.t("放弃"), new DialogInterface.OnClickListener() {
                 @Override
                 public void onClick(DialogInterface d, int w) {
                     finish();
                 }
             })
-            .setNegativeButton("继续编辑", null)
+            .setNegativeButton(Loc.t("继续编辑"), null)
             .setView(Md3.scroller(this, box)), this);
         Md3.errorButton(d, DialogInterface.BUTTON_POSITIVE);
     }

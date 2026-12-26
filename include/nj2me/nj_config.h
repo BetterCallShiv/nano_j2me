@@ -262,7 +262,7 @@
  *   PNG      nj_png.c            nj_codec provider, priority PLATFORM
  *   JPEG     nj_jpeg.c           nj_codec provider
  *   GIF      nj_gif.c            nj_codec provider
- *   BMP      none                nj_codec provider only (Android: BitmapFactory)
+ *   BMP      nj_bmp.c            nj_codec provider
  *   DEFLATE  nj_inflate.c        nj_port.inflate (Android: zlib)
  *   ZIP/JAR  nj_zip.c            the container itself is always the runtime's;
  *                                only DEFLATE is replaceable
@@ -290,6 +290,13 @@
  */
 #ifndef NJ_ENABLE_GIF
 #  define NJ_ENABLE_GIF 1
+#endif
+/*
+ * BMP, on by default: not mandated by MIDP, but corpus games often carry
+ * Windows BMP files under .png/.bmp names and otherwise fail to load artwork.
+ */
+#ifndef NJ_ENABLE_BMP
+#  define NJ_ENABLE_BMP 1
 #endif
 /*
  * The built-in DEFLATE decompressor (src/zip/nj_inflate.c), on by default.
@@ -391,7 +398,9 @@
 #  define NJ_MAX_INTERNED 512
 #endif
 
-/* Maximum number of simultaneously resident classes. */
+/* Maximum number of simultaneously resident classes.
+ * 512 filled up on ordinary titles: ~270 system classes plus a ~235-class
+ * JAR leaves no room for the last classes in the archive. */
 #ifndef NJ_MAX_CLASSES
 #  define NJ_MAX_CLASSES 1024
 #endif
@@ -493,6 +502,15 @@
 #endif
 #if NJ_PARALLEL_SPLIT_PERMILLE < 1 || NJ_PARALLEL_SPLIT_PERMILLE > 999
 #  error "NJ_PARALLEL_SPLIT_PERMILLE must be between 1 and 999"
+#endif
+
+/* For individual large triangles, target this share of visible pixels on
+ * the caller. Zero keeps the row split above. Batches must share one cut. */
+#ifndef NJ_M3G_AREA_SPLIT_PERMILLE
+#  define NJ_M3G_AREA_SPLIT_PERMILLE 0
+#endif
+#if NJ_M3G_AREA_SPLIT_PERMILLE < 0 || NJ_M3G_AREA_SPLIT_PERMILLE > 999
+#  error "NJ_M3G_AREA_SPLIT_PERMILLE must be between 0 and 999"
 #endif
 
 /*
@@ -761,7 +779,18 @@
 #ifndef NJ_JIT_RV32_REG_CACHE
 #  define NJ_JIT_RV32_REG_CACHE 1
 #endif
-#if (NJ_JIT_STATS != 0 && NJ_JIT_STATS != 1) || \
+#ifndef NJ_JIT_RV32_LOOP_REGS
+#  define NJ_JIT_RV32_LOOP_REGS NJ_JIT_RV32_REG_CACHE
+#endif
+#ifndef NJ_JIT_RV32_CHAIN
+#  define NJ_JIT_RV32_CHAIN 1
+#endif
+/* Detailed profiling needs to see every block boundary in C. */
+#define NJ_JIT_RV32_CHAIN_ACTIVE \
+    (NJ_JIT_HOST_RV32 && NJ_JIT_RV32_CHAIN && !NJ_JIT_DETAILED_STATS)
+#if (NJ_JIT_RV32_LOOP_REGS != 0 && NJ_JIT_RV32_LOOP_REGS != 1) || \
+    (NJ_JIT_RV32_CHAIN != 0 && NJ_JIT_RV32_CHAIN != 1) || \
+    (NJ_JIT_STATS != 0 && NJ_JIT_STATS != 1) || \
     (NJ_JIT_DETAILED_STATS != 0 && NJ_JIT_DETAILED_STATS != 1) || \
     (NJ_JIT_RV32_REG_CACHE != 0 && NJ_JIT_RV32_REG_CACHE != 1)
 #  error "JIT feature macros must be 0 or 1"
@@ -847,6 +876,36 @@
  * implementation when code size or native stack headroom is more important. */
 #ifndef NJ_M3G_FAST_PATHS
 #  define NJ_M3G_FAST_PATHS 1
+#endif
+
+/* Opt in to slightly different depth ties on sloped software triangles. */
+#ifndef NJ_M3G_FAST_DEPTH
+#  define NJ_M3G_FAST_DEPTH 0
+#endif
+#if NJ_M3G_FAST_DEPTH != 0 && NJ_M3G_FAST_DEPTH != 1
+#  error "NJ_M3G_FAST_DEPTH must be 0 or 1"
+#endif
+
+/* Opt in to lower texture quality independently of the CPU's FPU. */
+#ifndef NJ_M3G_FAST_TEXTURES
+#  define NJ_M3G_FAST_TEXTURES 0
+#endif
+#if NJ_M3G_FAST_TEXTURES != 0 && NJ_M3G_FAST_TEXTURES != 1
+#  error "NJ_M3G_FAST_TEXTURES must be 0 or 1"
+#endif
+
+/* Select from the C compiler's target, independently of the Java JIT ISA.
+ * Ports without a reliable compiler feature macro can set this explicitly. */
+#ifndef NJ_M3G_FIXED_SPANS
+#  if (defined(__riscv) && !defined(__riscv_flen) && !defined(__riscv_zfinx)) || \
+      (defined(__arm__) && !defined(__ARM_FP)) || defined(__mips_soft_float)
+#    define NJ_M3G_FIXED_SPANS 1
+#  else
+#    define NJ_M3G_FIXED_SPANS 0
+#  endif
+#endif
+#if NJ_M3G_FIXED_SPANS != 0 && NJ_M3G_FIXED_SPANS != 1
+#  error "NJ_M3G_FIXED_SPANS must be 0 or 1"
 #endif
 
 /* Micro3D field access uses the receiver's existing linked class, avoiding a

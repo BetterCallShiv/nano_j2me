@@ -32,6 +32,27 @@ makes a benchmark of a MIDlet that never exits reproducible - without it the run
 has to be killed from outside, the counters are lost with it, and the frame
 count depends on how loaded the machine was.
 
+### Stream and scene workloads
+
+For binary loading, time a fixed number of primitive reads and check the
+result and final stream position. A DataInputStream backed by the original
+ByteArrayInputStream can read a primitive in one pass after read() binds.
+Subclasses and replacements still dispatch through the VM.
+
+For scene graphs, compare the same number of World renders, checking both
+pixels and triangle counts. The renderer walks visible nodes once for lights
+and meshes, with a second mesh pass if its initial array fills. A native
+Vector read reloads its count and storage each time. Consecutive software
+draws with the same vertex buffer, index buffer and appearance can reuse
+setup within one pass. Each instance still transforms its own vertices.
+Skinning, sprites, mip chains and Java dispatch invalidate that reuse.
+
+The native call count includes bridge crossings. It can therefore decrease
+for identical Java bytecode, input bytes and geometry. The regression tests
+exercise stream overrides, short reads, Vector growth and shared meshes.
+
+    ctest --test-dir build -R '^test_(lib|util|m3g)$' --output-on-failure
+
 ## Bytecode throughput
 
 Bytecode rate has to be measured on a compute-bound workload. A game thread
@@ -519,6 +540,95 @@ header and CMake. Configure with `-DNJ_M3G_FAST_PATHS=0` to use the general
 paths. There are no new persistent fields, caches, buffers or allocations.
 This is exact rendering work reduction, with no lower-resolution framebuffer,
 filter-quality change or reciprocal approximation.
+
+### Parallel batches of small triangles
+
+For ports with a synchronous `parallel_for`, large batches retain the
+area-weighted split at 8,192 estimated pixels. A smaller batch with at
+least 16 triangles and 1,024 estimated pixels can split at the centre of
+its visible bounds. At least a quarter of its triangles must lie entirely
+on each side and at most a quarter may cross the cut. This distributes
+triangle setup without duplicating most of it. Both bands preserve draw
+order and own disjoint scanlines. Feedback textures and per-triangle
+mipmap selection keep their existing immediate rendering paths.
+
+### Software floating point
+
+`NJ_M3G_FIXED_SPANS` selects integer stepping in the specialised software
+renderer. CMake accepts `AUTO` (default), `0` and `1`. For a direct C build
+omit the definition for automatic selection. RISC-V without floating-point
+registers or Zfinx, Arm without FP instructions and soft-float MIPS select
+the integer path. Other ports can opt in explicitly. The CPU target of the
+C compiler controls this choice independently of the JIT and Java Math.
+
+The colour ramps use the binary32 significand as a fixed-point accumulator,
+restarting at exponent boundaries. Power-of-two REPEAT textures on the
+RGB565 replacement path evaluate common projected coordinates by integer
+division with a rounding bias. Negative ratios and extreme projections keep
+the scalar sampler. The reference uses separately rounded binary32 operations.
+When comparing against a hardware build that contracts multiply-adds, use
+`-ffp-contract=off` in both builds. Triangle setup and general materials still
+require floating-point support from the toolchain. Java arithmetic, the
+depth buffer and the port API do not change.
+
+### Optional lower-precision depth
+
+`NJ_M3G_FAST_DEPTH=1` reduces software double operations for triangles
+whose window depth varies along both axes. It is independent of texture
+quality and fixed-point shading, and defaults to **0**. Untextured
+triangles skip texture setup in both modes. Fog still gets inverse W.
+
+The fast path subtracts the input depths before narrowing the differences,
+uses the existing single-precision reciprocal area and steps the resulting
+plane in Q32. Both render bands start from the same origin. Integer ties
+keep the fixed-point result without replaying earlier pixels in double.
+The depth buffer format, triangle coverage and Java arithmetic are unchanged.
+Nearly coplanar surfaces can swap draw order or flicker. Disable this option
+when matching the reference depth buffer matters.
+
+Constant and axis-aligned depth ramps, polygon offsets, sprites, accelerated
+coverage collection, poorly conditioned planes and large extrapolations
+keep the reference path. The option still requires floating-point support
+from the compiler. It does not require a hardware floating-point unit.
+
+### Optional lower-quality textures
+
+Set `NJ_M3G_FAST_TEXTURES=1` with `NJ_M3G_FAST_PATHS=1` to trade texture
+quality for speed. This is off by default, including on soft-float CPUs.
+Long RGB565 REPLACE/REPEAT spans and smooth-shaded RGBA CLAMP/MODULATE
+spans on RGB565 or ARGB8888 can project once every eight pixels and use
+Q16 nearest sampling between projections. The second case replaces
+bilinear filtering and approximates vertex colour ramps. Expect aliasing,
+sharper alpha edges and some movement of texture seams. Sprites, fog,
+alpha-tested cutouts and unsupported material states retain their normal
+paths. Depth testing, writes, coverage and blending still run per pixel.
+The integer renderer keeps cheap constant-row and initially nonnegative
+power-of-two repeats on its precise sampler.
+
+Run `ctest --test-dir build -R '^test_m3g'` in each configuration. Keep
+separate reference captures for the two quality levels.
+
+### Optional reduced-resolution software rendering
+
+Set `port.m3g_half_resolution = 1` on an initialized `nj_port` before
+calling `nj_vm_create()`. Zero keeps the original sampling grid. Rebuild
+the VM and its callers together when updating from a version without this
+field. This switch is independent of `NJ_M3G_FAST_DEPTH` and
+`NJ_M3G_FAST_TEXTURES`. Scaling above 1x, supersampling and FSR2 disable
+both reductions below. LCDUI drawing stays at its normal resolution.
+
+* A software `render(World)` can shade one sample per 2×2 block after a
+  solid colour and depth clear. The viewport must cover the entire RGB565
+  or ARGB8888 target, with even dimensions of at least 64×64. Image
+  backgrounds and hardware raster callbacks disable this pass. The renderer
+  expands colour and depth in place before drawing sprites or returning to
+  the caller. Thin geometry may disappear and diagonal edges look coarser.
+* With `NJ_M3G_FAST_PATHS=1`, depth-disabled RGB565 draws can reuse an
+  opaque texel across two adjacent covered pixels. This applies to flat,
+  nearest-filtered RGBA textures with CLAMP on both axes, REPLACE and ALPHA
+  blending, no fog or alpha threshold, and spans of at least eight pixels.
+  Transparent edges may shift by one pixel. The renderer skips this
+  optimization when drawing into an already reduced viewport.
 
 ### Paired full-call measurements
 
@@ -4426,3 +4536,99 @@ into the Canvas' companion and the fallback Canvas-to-screen copy is 1:1, so
 `fsr1` and `pixel-art` gain as well (200 frames at 8x: 3.950 to 2.820 s and
 2.617 to 1.503 s; 120 dumped frames per sampler byte-identical to HEAD).
 See `docs/notes/2026-11-29-direct-canvas-present.md`.
+
+## M3G RGB565 Gouraud spans and background image writes (2026-12-26)
+
+Doom3D (`tests/games/毁灭战士3_10598.jar`) on the headless port spends its
+user time in M3G rasterisation.  A 12000-frame `-O2 -g -DNDEBUG -pg` profile
+before the change:
+
+| function | self | calls | share |
+| --- | ---: | ---: | ---: |
+| `sw_span` | 4.78 s | 80,362,444 | 35.78% |
+| `sw_span_flat_tex565` | 2.73 s | 61,586,426 | 20.43% |
+| `sw_tri_band` | 2.44 s | 24,294,984 | 18.26% |
+| `m3g_background_image` | 1.90 s | 23,772 | 14.22% |
+
+The general `sw_span` was serving every Gouraud shaded, nearest-sampled RGBA
+MODULATE span on an RGB565 target; only ARGB already had a dedicated Gouraud
+texture loop.  A temporary 1000-frame counter recorded mask `0x5b1d` on every
+general-loop hit (Gouraud, near texture, `st_outer`, 4-byte texture, texfunc
+227, no fog, blend 64, alpha write, threshold 0, RGB565).  GDB at the same
+loop showed Doom3's background `Image2D` is a 249x320 RGBA8888 image stretched
+to a 240x320 RGB565 surface, so its per-pixel generic `m3g_pixel_write()` was
+hot as well.
+
+`sw_span_gouraud_tex565` (`src/midp/m3g/spans.inc:779`) specializes that span
+class for RGB565, with the same depth stepping, nearest/repeat texel
+selection, `sw_div255` modulation, alpha test/blend and depth write as the
+general loop, and a direct two-byte pack/store.  The narrow dispatch condition
+is at `src/midp/m3g/triangle.inc:122` and the selection at
+`src/midp/m3g/triangle.inc:422`.  `m3g_background_image`
+(`src/midp/nj_lib_m3g.c:4314`) now packs RGBA8888 to RGB565 and stores two
+bytes directly for that target/source combination; all other paths are
+unchanged.
+
+Five alternating 3000-frame runs on CPU 5, measuring user CPU with the shell
+`time` builtin (`--port headless --heap 16 --fps 0 --run-frames 3000
+--stats`):
+
+| run | before | after |
+| --- | ---: | ---: |
+| 1 | 3.675 s | 3.372 s |
+| 2 | 3.707 s | 3.419 s |
+| 3 | 3.838 s | 3.397 s |
+| 4 | 3.796 s | 3.445 s |
+| 5 | 3.831 s | 3.568 s |
+| median | 3.796 s | 3.419 s |
+| minimum | 3.675 s | 3.372 s |
+
+The median improves 9.9% (minimum 8.2%).  The 12000-frame profile after the
+change (same build options): `sw_span_gouraud_tex565` 4.05 s / 33.12%,
+`sw_span_flat_tex565` 3.17 s / 25.92%, `sw_tri_band` 2.10 s / 17.17%,
+`m3g_background_image` 1.29 s / 10.55%; total sample time 13.36 s to 12.23 s.
+The new Gouraud loop is now the largest span cost.
+
+Deterministic 30-frame dumps (`--deterministic --dump-frames`, every 5
+frames) from the before and after binaries have identical SHA-256 digests
+for all six PPMs.  `ctest --test-dir build --output-on-failure -j 8` passes
+**237/237**; a separate Release build with `-DNJ_M3G_FAST_PATHS=0` builds and
+passes `test_m3g`, `test_m3g_targets` and `test_m3g_triangles`.
+Evidence is in `.local-tools/debug-runs/m3g-rgb565-20261226/`
+(`bench-ab.txt`, `frame-sha256.txt`, `ctest.log`, `ctest-nofast.log`,
+`gprof-before.txt`, `gprof-after.txt`).  Details:
+[the RGB565 Gouraud note](notes/2026-12-26-m3g-rgb565-gouraud.md).
+
+## M3G RGB565 flat repeat-texture spans (2026-12-26)
+
+The previous RGB565 pass left `sw_span_flat_tex565` at 3.17 s / 25.92 % of
+the 12000-frame Doom3 profile.  Its dedicated loop only covered clamped
+texture coordinates.  A temporary 1000-frame counter recorded 4,595,798 flat
+RGB565 spans with repeating coordinates on both axes, MODULATE (`texfunc`
+227), alpha blending, depth test/write and a flat alpha of 255 falling
+through to the generic inner loop (mask `0x7f59`).  The new
+`sw_span_flat_tex565_repeat` loop specializes exactly that state.
+
+Five alternating 3000-frame runs on CPU 5, measuring user CPU with the shell
+`time` builtin:
+
+| run | before | after |
+| --- | ---: | ---: |
+| 1 | 3.328 s | 3.193 s |
+| 2 | 3.334 s | 3.196 s |
+| 3 | 3.344 s | 3.172 s |
+| 4 | 3.351 s | 3.153 s |
+| 5 | 3.334 s | 3.162 s |
+| median | 3.334 s | 3.172 s |
+| minimum | 3.328 s | 3.153 s |
+
+The median improves 4.9 % and the minimum 5.3 %.  Deterministic 30-frame
+dumps (`--deterministic --dump-frames`, every 5 frames) from before and after
+the change are SHA-256 identical for all six PPMs.
+`ctest --test-dir build -j 4` passes **237/237**;
+`tests/test_m3g_targets` reports 2,458,626 checks.  A separate Release build
+with `-DNJ_M3G_FAST_PATHS=0` passes `test_m3g`, `test_m3g_targets`,
+`test_m3g_triangles` and `test_save` (4/4).
+
+Evidence is in `.local-tools/debug-runs/m3g-flat565-20261226/`.  Details:
+[the flat RGB565 note](notes/2026-12-26-m3g-flat565-repeat.md).

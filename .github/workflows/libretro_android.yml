@@ -11,14 +11,16 @@ on:
       - 'data/**'
       - 'CMakeLists.txt'
       - '.github/workflows/libretro_android.yml'
-      - '.github/workflows/scripts/android/**'
+      - '.github/workflows/scripts/android/build-libretro-core.sh'
+      - '.github/workflows/scripts/android/test-libretro-core.sh'
   workflow_dispatch:
     inputs:
       action:
         description: What to do
         type: choice
         options:
-          - Build the core
+          - Build & release my repo
+          - Build only (test artifact)
           - Go back to the previous core
 
 permissions:
@@ -85,7 +87,16 @@ jobs:
   release:
     name: Release
     needs: build
-    if: ${{ !cancelled() && github.ref == 'refs/heads/alpha-lemuroid' && (needs.build.result == 'success' || startsWith(inputs.action, 'Go back')) }}
+    if: >-
+      ${{
+        !cancelled() &&
+        github.event_name == 'workflow_dispatch' &&
+        github.ref == 'refs/heads/alpha-lemuroid' &&
+        (
+          (inputs.action == 'Build & release my repo' && needs.build.result == 'success') ||
+          inputs.action == 'Go back to the previous core'
+        )
+      }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -102,7 +113,7 @@ jobs:
           persist-credentials: false
 
       - name: Download cores
-        if: needs.build.result == 'success'
+        if: inputs.action == 'Build & release my repo' && needs.build.result == 'success'
         uses: actions/download-artifact@v8
         with:
           pattern: core-*
@@ -110,9 +121,9 @@ jobs:
           path: ${{ runner.temp }}/release
 
       - name: Publish core
-        if: needs.build.result == 'success'
+        if: inputs.action == 'Build & release my repo' && needs.build.result == 'success'
         run: bash .github/workflows/scripts/android/release-libretro-core.sh publish "$RUNNER_TEMP/release"
 
       - name: Go back to previous core
-        if: startsWith(inputs.action, 'Go back')
+        if: inputs.action == 'Go back to the previous core'
         run: bash .github/workflows/scripts/android/release-libretro-core.sh restore

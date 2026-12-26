@@ -41,8 +41,20 @@ if [ "$EXPORTS" -lt 25 ]; then
 	echo "::error title=Exports missing::only $EXPORTS retro functions found"
 	exit 1
 fi
-if "$TOOLS/llvm-readelf" -lW "$OUTPUT/$ANDROID_ABI/$NAME" | awk '$1 == "LOAD" && $NF != "0x4000" { bad = 1 } END { exit !bad }'; then
-	echo "::error title=Wrong page size::$ANDROID_ABI is not built for 16 KB pages"
+
+LOAD_OUTPUT=$("$TOOLS/llvm-readelf" -lW "$OUTPUT/$ANDROID_ABI/$NAME")
+echo "$LOAD_OUTPUT" | grep '^  LOAD '
+LOAD_COUNT=0
+while read -r align; do
+	[ -n "$align" ] || continue
+	LOAD_COUNT=$((LOAD_COUNT + 1))
+	if (( align < 0x4000 )); then
+		echo "::error title=Wrong page size::$ANDROID_ABI LOAD segment alignment below 16 KB ($align)"
+		exit 1
+	fi
+done < <(echo "$LOAD_OUTPUT" | awk '$1 == "LOAD" { print $NF }')
+if [ "$LOAD_COUNT" -eq 0 ]; then
+	echo "::error title=Wrong page size::No LOAD segments found in $ANDROID_ABI core binary"
 	exit 1
 fi
 

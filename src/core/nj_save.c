@@ -2672,7 +2672,6 @@ static int nj_load_blob(nj_vm *vm, const nj_u1 *blob, nj_size buffer_len,
         goto fail;
     }
     /* Playback resources are deliberately not part of a snapshot. */
-    vm->media_players = NULL;
     vm->pcm_owner = NULL;
 
     /*

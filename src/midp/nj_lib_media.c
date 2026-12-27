@@ -361,11 +361,51 @@ static void w_r(nj_vm *vm, nj_ref o, const char *name, const char *desc,
  * A restored arena contains byte arrays with pointers from another process.
  * Forget them without closing or dereferencing them.  Called for EVERY arena
  * object before restore enables GC, including Players never registered by
- * start().  Native songs become silent, empty sampled Players: closing them
+ * start().  A rendered MIDI song keeps its file bytes in the arena, so its
+ * Player only loses the renderer, which midi_stream_of() opens again on first
+ * use.  Other native songs become silent, empty sampled Players: closing them
  * here would make the game's next start() throw instead of resuming.  PCM and
- * tone data live entirely in the arena and survive, with device output stopped.
+ * tone data live entirely in the arena and survive.  Sampled Players and MIDI
+ * songs that were playing stay STARTED and nj_media_frame() resumes them.
  * This only edits the destination VM; saving must leave its source playing.
  */
+static void media_silence(nj_vm *vm, nj_ref player)
+{
+    w_r(vm, player, F_P_DATA, "[B", NULL);
+    w_z(vm, player, F_P_STREAM, 0);
+    w_z(vm, player, F_P_MUTED, 1);
+    w_i(vm, player, F_P_KIND, 1);
+    w_i(vm, player, F_P_FRAMES, 0);
+    w_i(vm, player, F_P_PUSHED, 0);
+    w_j(vm, player, F_P_TIME, 0);
+    w_j(vm, player, F_P_DURATION, 0);
+}
+
+static const nj_u1 *barray_bytes(nj_ref a);
+static nj_u4 barray_len(nj_ref a);
+
+static int media_rearm_midi(nj_vm *vm, nj_ref player)
+{
+#if NJ_ENABLE_MIDI
+    nj_ref data = r_r(vm, player, F_P_DATA, "[B");
+    nj_ref src = r_r(vm, player, F_P_SRC, "[B");
+
+    if (!r_z(vm, player, F_P_MIDIK) || r_z(vm, player, F_P_PLAT) ||
+        r_z(vm, player, F_P_AVK) || barray_bytes(src) == NULL ||
+        barray_bytes(data) == NULL ||
+        barray_len(data) < NJ_MEDIA_STREAM_BYTES) {
+        return 0;
+    }
+    memset(data->u.bytes, 0, sizeof(media_stream_state));
+    w_z(vm, player, F_P_STREAM, 1);
+    return 1;
+#else
+    (void)vm;
+    (void)player;
+    return 0;
+#endif
+}
+
 void nj_media_restore_object(nj_vm *vm, nj_ref player)
 {
     nj_class *c;
@@ -375,15 +415,12 @@ void nj_media_restore_object(nj_vm *vm, nj_ref player)
     }
     for (c = player->cls; c; c = c->super) {
         if (strcmp(c->name, NJ_C_PLAYER) == 0) {
-            int native_song = r_z(vm, player, F_P_STREAM) ||
-                              r_z(vm, player, F_P_PLAT);
+            int midi_song = media_rearm_midi(vm, player);
+            int native_song = !midi_song && (r_z(vm, player, F_P_STREAM) ||
+                                             r_z(vm, player, F_P_PLAT));
+            int resumes = !native_song && r_i(vm, player, F_P_KIND) == 1;
             if (native_song) {
-                w_r(vm, player, F_P_DATA, "[B", NULL);
-                w_z(vm, player, F_P_MUTED, 1);
-                w_i(vm, player, F_P_KIND, 1);
-                w_i(vm, player, F_P_FRAMES, 0);
-                w_j(vm, player, F_P_TIME, 0);
-                w_j(vm, player, F_P_DURATION, 0);
+                media_silence(vm, player);
             }
             w_r(vm, player, F_P_MIDI, "[B", NULL);
             /* A restored Player must not keep a Canvas reference from the
@@ -394,7 +431,6 @@ void nj_media_restore_object(nj_vm *vm, nj_ref player)
             w_i(vm, player, F_P_VDMODE, 0);
             w_z(vm, player, F_P_VVIS, 0);
             w_z(vm, player, F_P_VFULL, 0);
-            w_z(vm, player, F_P_STREAM, 0);
             w_z(vm, player, F_P_PLAT, 0);
             w_z(vm, player, F_P_OPEN, 0);
             {
@@ -427,9 +463,11 @@ void nj_media_restore_object(nj_vm *vm, nj_ref player)
                 }
                 w_i(vm, player, F_P_PUSHED, cursor);
             }
-            w_i(vm, player, F_P_LOOPDONE, 0);
-            if (r_i(vm, player, F_P_STATE) == 400) {
-                w_i(vm, player, F_P_STATE, 300);
+            if (!resumes) {
+                w_i(vm, player, F_P_LOOPDONE, 0);
+                if (r_i(vm, player, F_P_STATE) == 400) {
+                    w_i(vm, player, F_P_STATE, 300);
+                }
             }
             return;
         }
@@ -1226,6 +1264,54 @@ static void media_stream_release(nj_vm *vm, nj_ref player)
 #endif
 }
 
+#if NJ_ENABLE_MIDI
+/* The renderer a Player owns, or NULL: a platform-backed Player has none. */
+static struct nj_midi_stream *midi_stream_of(nj_vm *vm, nj_ref player)
+{
+    nj_ref data;
+    nj_ref src;
+    media_stream_state state;
+    nj_midi_mem mem;
+    nj_u4 frames;
+    nj_u4 at;
+
+    if (player == NULL || !r_z(vm, player, F_P_STREAM)) {
+        return NULL;
+    }
+    data = r_r(vm, player, F_P_DATA, "[B");
+    if (data == NULL || barray_bytes(data) == NULL
+        || barray_len(data) < NJ_MEDIA_STREAM_BYTES) {
+        return NULL;
+    }
+    memcpy(&state, barray_bytes(data), sizeof(state));
+    if (state.stream != NULL || !r_z(vm, player, F_P_MIDIK) ||
+        r_z(vm, player, F_P_AVK)) {
+        return state.stream;
+    }
+    src = r_r(vm, player, F_P_SRC, "[B");
+    mem.ud = vm;
+    mem.alloc = midi_alloc;
+    mem.free = midi_free;
+    memset(&state, 0, sizeof(state));
+    state.stream = nj_midi_stream_open(barray_bytes(src), barray_len(src), &mem);
+    if (state.stream == NULL) {
+        media_silence(vm, player);
+        return NULL;
+    }
+    frames = nj_midi_stream_frames(state.stream);
+    at = (nj_u4)r_i(vm, player, F_P_PUSHED);
+    if (at > 0u) {
+        at = nj_midi_stream_seek(state.stream, at < frames ? at : frames);
+    }
+    memcpy(data->u.bytes, &state, sizeof(state));
+    w_i(vm, player, F_P_PUSHED, (nj_s4)at);
+    w_i(vm, player, F_P_FRAMES, (nj_s4)frames);
+    w_j(vm, player, F_P_DURATION,
+        (nj_s8)frames * 1000000LL / (nj_s8)NJ_MIDI_RATE);
+    return state.stream;
+}
+#endif
+
 /* The port's MIDI handle a platform MIDI Player holds, or NULL. */
 static void *midi_handle(nj_vm *vm, nj_ref player)
 {
@@ -1379,6 +1465,9 @@ static int media_stream_seek(nj_vm *vm, nj_ref p, nj_s4 frame)
     media_stream_state state;
 
     if (!data || barray_len(data) < NJ_MEDIA_STREAM_BYTES) return 0;
+#if NJ_ENABLE_MIDI
+    (void)midi_stream_of(vm, p);
+#endif
     memcpy(&state, barray_bytes(data), sizeof(state));
 #if NJ_ENABLE_MP3
     if (r_z(vm, p, F_P_AVK)) {
@@ -1548,10 +1637,11 @@ static int pcm_push(nj_vm *vm, nj_ref player, int max_frames)
         if (total < NJ_MEDIA_STREAM_BYTES || max_frames <= 0) {
             return 0;
         }
-        memcpy(&state, b, sizeof(state));
-        if (state.stream == NULL) {
+        if (midi_stream_of(vm, player) == NULL) {
             return 0;
         }
+        done = r_i(vm, player, F_P_PUSHED);
+        memcpy(&state, b, sizeof(state));
         scratch = (nj_u1 *)(void *)(b + sizeof(state));
         if (state.pending == 0u) {
             want = NJ_MEDIA_STREAM_FRAMES;
@@ -1635,6 +1725,8 @@ static int pcm_push(nj_vm *vm, nj_ref player, int max_frames)
  * VMs in one process must not be able to see each other's audio - the same rule
  * every other piece of runtime state follows.
  */
+static void media_unregister(nj_vm *vm, nj_ref player);
+
 static int media_register(nj_vm *vm, nj_ref player)
 {
     nj_ref v = vm->media_players;
@@ -1648,6 +1740,7 @@ static int media_register(nj_vm *vm, nj_ref player)
         }
         vm->media_players = v;
     }
+    media_unregister(vm, player);
     a[0].r = player;
     if (nj_call(vm, v, "java/util/Vector", "addElement",
                 "(Ljava/lang/Object;)V", a, NULL) != NJ_OK) {
@@ -1845,8 +1938,8 @@ static int media_restart(nj_vm *vm, nj_ref p)
         nj_ref data = r_r(vm, p, F_P_DATA, "[B");
         media_stream_state state;
         if (data == NULL || barray_len(data) < NJ_MEDIA_STREAM_BYTES) return 0;
+        if (midi_stream_of(vm, p) == NULL) return 0;
         memcpy(&state, barray_bytes(data), sizeof(state));
-        if (state.stream == NULL) return 0;
         if (!nj_midi_stream_restart(state.stream)) return 0;
         state.pending = state.offset = 0u;
         memcpy(data->u.bytes, &state, sizeof(state));
@@ -2802,6 +2895,7 @@ void nj_media_frame(nj_vm *vm)
         }
         media_check_stop(vm, p);
         if (r_i(vm, p, F_P_STATE) != 400) {
+            media_unregister(vm, p);
             continue;
         }
 #if NJ_ENABLE_VIDEO
@@ -4426,10 +4520,12 @@ NJFN(player_realize)
      * path on start() and plays its MIDI bytes as if they were PCM: the
      * picture comes back but the music never does.
      *
-     * Only a Player that the platform itself took at creation qualifies:
-     * a rendered MIDI Player (F_P_STREAM) keeps its own stream state instead
-     * and never reaches here without F_P_STREAM set.
+     * A rendered MIDI Player loses its renderer to deallocate() the same way;
+     * its song bytes stay in F_P_SRC and midi_stream_of() opens them again.
      */
+    if (!r_z(vm, self, F_P_STREAM)) {
+        (void)media_rearm_midi(vm, self);
+    }
     if (!r_z(vm, self, F_P_PLAT) && r_z(vm, self, F_P_MIDIK) &&
         !r_z(vm, self, F_P_STREAM) && vm->port && vm->port->midi_open) {
         nj_ref song = r_r(vm, self, F_P_DATA, "[B");
@@ -5074,9 +5170,8 @@ NJFN(player_setMediaTime)
 #if NJ_ENABLE_MIDI
         nj_ref data = r_r(vm, self, F_P_DATA, "[B");
         if (data != NULL && barray_bytes(data) != NULL) {
-            struct nj_midi_stream *st = NULL;
+            struct nj_midi_stream *st = midi_stream_of(vm, self);
             nj_s4 rate = r_i(vm, self, F_P_RATE);
-            memcpy(&st, barray_bytes(data), sizeof(st));
             if (st != NULL) {
                 nj_u4 target = (nj_u4)((nj_u8)want
                                        * (nj_u8)(rate > 0 ? rate : 1)
@@ -5266,24 +5361,6 @@ NJFN(vol_isMuted)
  * links and runs instead of failing with a NoClassDefFoundError.
  */
 #if NJ_ENABLE_MIDI
-/* The renderer a Player owns, or NULL: a platform-backed Player has none. */
-static struct nj_midi_stream *midi_stream_of(nj_vm *vm, nj_ref player)
-{
-    nj_ref data;
-    struct nj_midi_stream *st = NULL;
-
-    if (player == NULL || !r_z(vm, player, F_P_STREAM)) {
-        return NULL;
-    }
-    data = r_r(vm, player, F_P_DATA, "[B");
-    if (data == NULL || barray_bytes(data) == NULL
-        || barray_len(data) < NJ_MEDIA_STREAM_BYTES) {
-        return NULL;
-    }
-    memcpy(&st, barray_bytes(data), sizeof(st));
-    return st;
-}
-
 /*
  * Stop the platform's player and continue the song in this library's
  * renderer, at the point the platform had reached.  Returns NULL when there is

@@ -87,9 +87,20 @@ NJFN(d_addCommand)
         return vm->exception ? NJ_ERR : nj_throw_oom(vm);
     }
     a[0].r = c;
+    if (vm->port && vm->port->soft_keys &&
+        nj_call_int(vm, v, "java/util/Vector", "contains",
+                    "(Ljava/lang/Object;)Z", a)) {
+        return vm->exception ? NJ_ERR : NJ_OK;
+    }
     (void)nj_call(vm, v, "java/util/Vector", "addElement",
                   "(Ljava/lang/Object;)V", a, NULL);
-    return vm->exception ? NJ_ERR : NJ_OK;
+    if (vm->exception) {
+        return NJ_ERR;
+    }
+    if (self == nj_midp_current(vm)) {
+        nj_midp_soft_keys_changed(vm);
+    }
+    return NJ_OK;
 }
 
 NJFN(d_removeCommand)
@@ -105,15 +116,29 @@ NJFN(d_removeCommand)
         return NJ_OK;
     }
     a[0].r = c;
-    (void)nj_call(vm, v, "java/util/Vector", "removeElement",
-                  "(Ljava/lang/Object;)Z", a, NULL);
-    return vm->exception ? NJ_ERR : NJ_OK;
+    while (nj_call_int(vm, v, "java/util/Vector", "removeElement",
+                       "(Ljava/lang/Object;)Z", a) &&
+           vm->port && vm->port->soft_keys && !vm->exception) {
+    }
+    if (vm->exception) {
+        return NJ_ERR;
+    }
+    if (self == nj_midp_current(vm)) {
+        nj_midp_soft_keys_changed(vm);
+    }
+    return NJ_OK;
 }
 
 NJFN(d_setCommandListener)
 {
-    rput(vm, NJ_THIS(args), NJ_C_DISPLAYABLE, F_D_LISTENER, D_CL,
-         NJ_ARG_REF(args, 0));
+    nj_ref self = NJ_THIS(args);
+    nj_ref listener = NJ_ARG_REF(args, 0);
+    int had = rget(vm, self, NJ_C_DISPLAYABLE, F_D_LISTENER, D_CL) != NULL;
+
+    rput(vm, self, NJ_C_DISPLAYABLE, F_D_LISTENER, D_CL, listener);
+    if (had != (listener != NULL) && self == nj_midp_current(vm)) {
+        nj_midp_soft_keys_changed(vm);
+    }
     return NJ_OK;
 }
 
@@ -221,6 +246,7 @@ NJFN(d_setFullScreenMode)
     nj_ref self = NJ_THIS(args);
     nj_ref cur = nj_midp_current(vm);
     nj_s4 on = NJ_ARG_INT(args, 0) ? 1 : 0;
+    int changed = fget(vm, self, NJ_C_DISPLAYABLE, F_D_FULL, D_BOOL) != on;
 
     if (cur == self && isa(vm, self, NJ_C_CANVAS) &&
         (fget(vm, self, NJ_C_CANVAS, F_C_VISIBLE, D_BOOL) != 0) &&
@@ -241,12 +267,16 @@ NJFN(d_setFullScreenMode)
         if (isa(vm, self, NJ_C_GAMECANVAS)) {
             fput(vm, self, NJ_C_GAMECANVAS, F_GC_FULL, D_BOOL, on);
         }
+        nj_midp_soft_keys_changed(vm);
         nj_midp_repaint(vm);
         return NJ_OK;
     }
     fput(vm, self, NJ_C_DISPLAYABLE, F_D_FULL, D_BOOL, on);
     if (isa(vm, self, NJ_C_GAMECANVAS)) {
         fput(vm, self, NJ_C_GAMECANVAS, F_GC_FULL, D_BOOL, on);
+    }
+    if (cur == self && changed) {
+        nj_midp_soft_keys_changed(vm);
     }
     return NJ_OK;
 }

@@ -303,7 +303,7 @@ static void displayable_hide(nj_vm *vm, nj_ref d)
 nj_status nj_midp_set_current(nj_vm *vm, nj_ref d)
 {
     nj_ref disp;
-    int gamecanvas;
+    int gamecanvas, changed;
 
     if (!vm) {
         return NJ_ERR;
@@ -315,6 +315,7 @@ nj_status nj_midp_set_current(nj_vm *vm, nj_ref d)
     gamecanvas = d && isa(vm, d, NJ_C_GAMECANVAS);
     {
         nj_ref old = nj_midp_current(vm);
+        changed = old != d;
         if (old && old != d) {
             displayable_hide(vm, old);
         }
@@ -332,6 +333,9 @@ nj_status nj_midp_set_current(nj_vm *vm, nj_ref d)
     vm->current_displayable = d;
     vm->fresh_paint = 1u;
     vm->fresh_paint_ref = d;
+    if (changed) {
+        nj_midp_soft_keys_changed(vm);
+    }
     if (vm->port != NULL && vm->port->async_show) {
         /* Queue a handset-style show event.  d is rooted through
          * vm->current_displayable until delivery (or replacement). */

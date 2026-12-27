@@ -131,6 +131,18 @@ typedef struct nj_event {
 /* Snapshot pointers are borrowed only for the duration of text_input().
  * sequence acknowledges even rejected replacements, allowing the port to
  * restore authoritative contents without overwriting newer pending edits. */
+typedef struct nj_soft_label {
+    const nj_u2 *text;
+    int length;
+} nj_soft_label;
+
+typedef struct nj_soft_keys {
+    nj_soft_label left, right;
+    const nj_soft_label *menu;
+    int menu_count, menu_selected;
+    const struct nj_font *font;
+} nj_soft_keys;
+
 typedef struct nj_text_input_state {
     int active, multiline;
     nj_u4 constraints, session, sequence;
@@ -789,6 +801,8 @@ typedef struct nj_port {
      * A port must submit committed text via NJ_EV_TEXT_INPUT, and suppress
      * duplicate printable handset keys while native text entry is active. */
     void (*text_input)(void *ud, const nj_text_input_state *state);
+
+    void (*soft_keys)(void *ud, const nj_soft_keys *keys);
 
     /* Optional synchronous fork/join for independent native work. Execute
      * work(context, i) exactly once for every i in [0, count), and join all

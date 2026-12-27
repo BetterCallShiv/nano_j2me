@@ -67,6 +67,7 @@ nj_status nj_midp_run(nj_vm *vm);
 nj_ref    nj_midp_current(nj_vm *vm);
 nj_status nj_midp_frame(nj_vm *vm);
 nj_status nj_midp_destroy_app(nj_vm *vm, int unconditional);
+void nj_midp_soft_keys_changed(nj_vm *vm);
 
 /* Developer tooling: write one line per builtin class member the runtime
  * registers ("class\tsuper\tkind\tmember\tdesc").  Used by

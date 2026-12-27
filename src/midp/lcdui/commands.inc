@@ -480,7 +480,7 @@ static void alert_frame_check(nj_vm *vm)
  * a lone command that no key can reach is strictly worse than one reachable
  * from two.
  */
-static int canvas_command_activate(nj_vm *vm, nj_ref d, int key)
+static int canvas_default_activate(nj_vm *vm, nj_ref d, int key)
 {
     int n = 0;
     nj_ref arr = cmd_snapshot(vm, d, &n);
@@ -510,6 +510,204 @@ static int canvas_command_activate(nj_vm *vm, nj_ref d, int key)
         return 0;
     }
     return command_dispatch(vm, d, c);
+}
+
+#define CANVAS_COMMANDS_MAX 64
+
+static int canvas_commands(nj_vm *vm, nj_ref d, nj_ref *out)
+{
+    nj_ref sorted[CANVAS_COMMANDS_MAX];
+    nj_s4 types[CANVAS_COMMANDS_MAX], priorities[CANVAS_COMMANDS_MAX];
+    int n = 0, count = 0, ok = -1, back = -1, i, j;
+    nj_ref arr = rget(vm, d, NJ_C_DISPLAYABLE, F_D_LISTENER, D_CL)
+        ? cmd_snapshot(vm, d, &n) : NULL;
+
+    if (!arr) {
+        return 0;
+    }
+    for (i = 0; i < n; i++) {
+        nj_ref c = nj_array_get_ref(arr, (nj_u4)i);
+        nj_s4 type, priority;
+
+        for (j = 0; j < count && sorted[j] != c; j++) {
+        }
+        if (!c || j < count) {
+            continue;
+        }
+        type = fget(vm, c, NJ_C_COMMAND, "cmdType", D_INT);
+        priority = fget(vm, c, NJ_C_COMMAND, "cmdPriority", D_INT);
+        for (j = count; j > 0 && (types[j - 1] > type ||
+                                  (types[j - 1] == type &&
+                                   priorities[j - 1] > priority)); j--) {
+            sorted[j] = sorted[j - 1];
+            types[j] = types[j - 1];
+            priorities[j] = priorities[j - 1];
+        }
+        sorted[j] = c;
+        types[j] = type;
+        priorities[j] = priority;
+        count++;
+    }
+    for (i = 0; i < count; i++) {
+        if (ok < 0 && types[i] == 4) {
+            ok = i;
+        } else if (back < 0 && (types[i] == 2 || types[i] == 7)) {
+            back = i;
+        }
+    }
+    n = 0;
+    if (back >= 0) {
+        out[n++] = sorted[back];
+    }
+    if (ok >= 0) {
+        out[n++] = sorted[ok];
+    }
+    for (i = 0; i < count; i++) {
+        if (i != ok && i != back) {
+            out[n++] = sorted[i];
+        }
+    }
+    return n;
+}
+
+static int canvas_has_soft_keys(const nj_vm *vm)
+{
+    return vm->port && vm->port->soft_keys;
+}
+
+static nj_soft_label soft_label(nj_vm *vm, nj_ref command)
+{
+    nj_ref text = rget(vm, command, NJ_C_COMMAND, "cmdLabel", D_STR);
+    nj_soft_label label = {NULL, 0};
+
+    if (text) {
+        label.text = nj_string_chars(text);
+        label.length = (int)nj_string_len(text);
+        while (label.length > 0 && label.text[0] <= ' ') {
+            label.text++;
+            label.length--;
+        }
+        while (label.length > 0 && label.text[label.length - 1] <= ' ') {
+            label.length--;
+        }
+    }
+    return label;
+}
+
+static void soft_keys_publish(nj_vm *vm)
+{
+    static const nj_u2 menu[] = {'M', 'e', 'n', 'u'};
+    static const nj_u2 choose[] = {'S', 'e', 'l', 'e', 'c', 't'};
+    static const nj_u2 back[] = {'B', 'a', 'c', 'k'};
+    nj_ref commands[CANVAS_COMMANDS_MAX];
+    nj_soft_label items[CANVAS_COMMANDS_MAX];
+    nj_soft_keys keys;
+    nj_ref d;
+    int n = 0, full = 0, i;
+
+    if (!canvas_has_soft_keys(vm)) {
+        return;
+    }
+    d = nj_midp_current(vm);
+    if (d && isa(vm, d, NJ_C_CANVAS)) {
+        full = fget(vm, d, NJ_C_DISPLAYABLE, F_D_FULL, D_BOOL) != 0;
+        n = canvas_commands(vm, d, commands);
+    }
+    memset(&keys, 0, sizeof keys);
+    if (n > 0 && !full) {
+        if (n > 2 && vm->soft_menu) {
+            keys.left.text = choose;
+            keys.left.length = 6;
+        } else if (n > 2) {
+            keys.left.text = menu;
+            keys.left.length = 4;
+        } else {
+            keys.left = soft_label(vm, commands[n - 1]);
+        }
+        if (n > 2 && vm->soft_menu) {
+            keys.right.text = back;
+            keys.right.length = 4;
+        } else if (n > 1) {
+            keys.right = soft_label(vm, commands[0]);
+        }
+    }
+    if (n > 2 && vm->soft_menu) {
+        for (i = 1; i < n; i++) {
+            items[i - 1] = soft_label(vm, commands[i]);
+        }
+        keys.menu = items;
+        keys.menu_count = n - 1;
+        keys.menu_selected = vm->soft_menu - 1;
+    }
+    if (!keys.left.length && !keys.right.length && !keys.menu_count) {
+        vm->port->soft_keys(vm->port->ud, NULL);
+        return;
+    }
+    keys.font = nj_midp_font_for(vm, NULL);
+    vm->port->soft_keys(vm->port->ud, &keys);
+}
+
+void nj_midp_soft_keys_changed(nj_vm *vm)
+{
+    if (vm) {
+        vm->soft_menu = 0u;
+        soft_keys_publish(vm);
+    }
+}
+
+static int canvas_command_activate(nj_vm *vm, nj_ref d, int key)
+{
+    nj_ref commands[CANVAS_COMMANDS_MAX];
+    int n;
+
+    if (!canvas_has_soft_keys(vm)) {
+        return canvas_default_activate(vm, d, key);
+    }
+    n = canvas_commands(vm, d, commands);
+    if (n <= 0) {
+        return 0;
+    }
+    if (n <= 2 && fget(vm, d, NJ_C_DISPLAYABLE, F_D_FULL, D_BOOL)) {
+        return canvas_default_activate(vm, d, key);
+    }
+    if (key == NJ_KEY_SOFT_LEFT && n > 2) {
+        vm->soft_menu = 1u;
+        soft_keys_publish(vm);
+        return 1;
+    }
+    return command_dispatch(vm, d,
+                            commands[key == NJ_KEY_SOFT_LEFT && n > 1 ? 1 : 0]);
+}
+
+static int canvas_menu_key(nj_vm *vm, nj_ref d, int key)
+{
+    nj_ref commands[CANVAS_COMMANDS_MAX];
+    int count, selected;
+
+    if (!vm->soft_menu) {
+        return 0;
+    }
+    count = canvas_commands(vm, d, commands) - 1;
+    selected = vm->soft_menu - 1;
+    if (count < 2 || selected >= count) {
+        nj_midp_soft_keys_changed(vm);
+        return 0;
+    }
+    if (key == NJ_KEY_UP || key == NJ_KEY_2) {
+        selected = selected > 0 ? selected - 1 : count - 1;
+    } else if (key == NJ_KEY_DOWN || key == NJ_KEY_8) {
+        selected = selected + 1 < count ? selected + 1 : 0;
+    } else if (key == NJ_KEY_FIRE || key == NJ_KEY_5 || key == NJ_KEY_SOFT_LEFT) {
+        nj_midp_soft_keys_changed(vm);
+        (void)command_dispatch(vm, d, commands[selected + 1]);
+        return 1;
+    } else if (key == NJ_KEY_SOFT_RIGHT || key == NJ_KEY_CLEAR) {
+        nj_midp_soft_keys_changed(vm);
+        return 1;
+    }
+    vm->soft_menu = (nj_u1)(selected + 1);
+    soft_keys_publish(vm);
+    return 1;
 }
 
 static int screen_command_activate(nj_vm *vm, nj_ref displayable, int right_key)

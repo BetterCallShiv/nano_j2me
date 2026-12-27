@@ -330,6 +330,7 @@ static inline int nj_midp_recent_paint(const nj_vm *vm)
 
 /* Request a repaint of the current Displayable on the next frame. */
 void nj_midp_repaint(nj_vm *vm);
+void nj_midp_soft_keys_changed(nj_vm *vm);
 
 /*
  * Composite the Nokia UI `CanvasItem` overlays attached to `canvas` onto its

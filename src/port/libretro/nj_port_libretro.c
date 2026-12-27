@@ -271,6 +271,8 @@ static int lr_thread_equal(lr_thread_id a, lr_thread_id b) { return pthread_equa
 #define LR_HD_SCALE_MAX    4
 #define LR_HD_PIXELS_MAX   (1440 * 2560)
 #define LR_HD_RESEND_RUNS  30u
+#define LR_STRIP_MAX       40
+#define LR_POINTER_IGNORED 255
 
 #define LR_PHASE_STOP 0
 #define LR_PHASE_LOAD 1  /* virtual clock fast-forwards: load must not wait  */
@@ -367,6 +369,29 @@ typedef struct lr_text {
     nj_u4   reply_id;
 } lr_text;
 
+typedef struct lr_soft_menu {
+    nj_u4 *pixels;
+    int    x, y, width, height, row, count, first, selected, tapped;
+} lr_soft_menu;
+
+typedef struct lr_strip_paint {
+    nj_u4           *logical, *pixels;
+    nj_surface       surface, target;
+    nj_render_mirror mirror;
+    nj_gfx           g;
+} lr_strip_paint;
+
+typedef struct lr_strip {
+    nj_u4   *pixels, *view;
+    lr_soft_menu menu, menu_view;
+    int      height, view_height, shown;
+    int      known, fresh, changed, resized;
+    nj_u4    crc;
+    unsigned idle;
+    unsigned char *frame;
+    size_t   frame_size;
+} lr_strip;
+
 typedef struct nj_lr {
     /* ---- frontend callbacks (registered once) ---- */
     retro_environment_t        environ_cb;
@@ -454,6 +479,7 @@ typedef struct nj_lr {
     int            vm_done;
     int            vm_failed;
     int            shutdown_sent;
+    int            closed_itself;
 
     /* ---- video ---- */
     unsigned char *back;   /* runtime paints here                 */
@@ -467,6 +493,8 @@ typedef struct nj_lr {
     unsigned       hd_repeats;
     unsigned char *hd_back, *hd_front, *hd_send;
     int            av_changed;
+    int            soft_keys;
+    lr_strip       strip;
     unsigned long long vm_wakes_at;
 
 #if NJ_LIBRETRO_HW
@@ -1391,6 +1419,12 @@ static const lr_option_meta lr_options[] = {
       "Auto tries nano_j2me/font.ttf or font.ttc in the frontend system directory, "
       "then common OS fonts. Unsupported/missing fonts use built-in bitmaps.",
       "system", "auto", lr_font_values },
+    { "nano_j2me_softkeys", "Soft key names (restart required)",
+      "Shows what the left and right soft key do below the picture when the "
+      "game leaves that to the phone, with a menu for more than two commands. "
+      "The keys follow the order of J2ME Loader. Reload content after "
+      "changing it.",
+      "system", "disabled", lr_opt_in },
     { "nano_j2me_sound", "Audio output",
       "Sample and tone audio from the MIDlet.", "audio", "enabled",
       lr_switch_values },
@@ -1713,6 +1747,8 @@ static void lr_read_config(nj_lr *s)
     s->font_mode = strcmp(v, "builtin") == 0 ? 2 :
                    (strcmp(v, "system") == 0 ? 1 : 0);
     s->sound = strcmp(lr_option(s, "nano_j2me_sound", "enabled"), "disabled") != 0;
+    s->soft_keys = strcmp(lr_option(s, "nano_j2me_softkeys", "disabled"),
+                          "enabled") == 0;
     s->pointer = strcmp(lr_option(s, "nano_j2me_pointer", "enabled"),
                         "disabled") != 0;
 
@@ -2078,10 +2114,11 @@ static int lr_hd_take(nj_lr *s, int fresh)
 
 /* Map a libretro pointer sample (int16, full range across the output) to
  * canvas pixels, undoing the presentation rotation. */
-static void lr_pointer_map(nj_lr *s, int px, int py, int *lx, int *ly)
+static int lr_pointer_map(nj_lr *s, int px, int py, int *lx, int *ly)
 {
     int dx;
     int dy;
+    int key = 0;
 
     if (px < -32768) px = -32768;
     if (px > 32767)  px = 32767;
@@ -2089,7 +2126,11 @@ static void lr_pointer_map(nj_lr *s, int px, int py, int *lx, int *ly)
     if (py > 32767)  py = 32767;
 
     dx = (int)(((long)(px + 0x8000) * s->out_w) >> 16);
-    dy = (int)(((long)(py + 0x8000) * s->out_h) >> 16);
+    dy = (int)(((long)(py + 0x8000) * (s->out_h + s->strip.shown)) >> 16);
+    if (dy >= s->out_h && s->strip.shown) {
+        key = !s->strip.view ? LR_POINTER_IGNORED :
+              dx * 2 < s->out_w ? NJ_KEY_SOFT_LEFT : NJ_KEY_SOFT_RIGHT;
+    }
     if (dx < 0) dx = 0;
     if (dy < 0) dy = 0;
     if (dx >= s->out_w) dx = s->out_w - 1;
@@ -2117,6 +2158,7 @@ static void lr_pointer_map(nj_lr *s, int px, int py, int *lx, int *ly)
     if (*ly < 0) *ly = 0;
     if (*lx >= s->fb_w) *lx = s->fb_w - 1;
     if (*ly >= s->fb_h) *ly = s->fb_h - 1;
+    return key;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2442,6 +2484,7 @@ static int lr_push_key_event(nj_lr *s, nj_u1 type, nj_u1 key, nj_u4 character)
 }
 
 #include "text.inc"
+#include "softkeys.inc"
 
 static int lr_input_poll(void *ud, nj_event *ev)
 {
@@ -2603,6 +2646,7 @@ static void lr_read_pointer(nj_lr *s)
 {
     int count, i;
     int down[LR_MAX_POINTERS], lx[LR_MAX_POINTERS], ly[LR_MAX_POINTERS];
+    int key[LR_MAX_POINTERS];
 
     if (!s->input_cb) return;
 
@@ -2619,6 +2663,7 @@ static void lr_read_pointer(nj_lr *s)
     for (i = 0; i < LR_MAX_POINTERS; i++) {
         down[i] = 0;
         lx[i] = ly[i] = 0;
+        key[i] = 0;
         if (i < count) {
             int px = s->input_cb(0, RETRO_DEVICE_POINTER, (unsigned)i,
                                  RETRO_DEVICE_ID_POINTER_X);
@@ -2626,14 +2671,32 @@ static void lr_read_pointer(nj_lr *s)
                                  RETRO_DEVICE_ID_POINTER_Y);
             down[i] = s->input_cb(0, RETRO_DEVICE_POINTER, (unsigned)i,
                                   RETRO_DEVICE_ID_POINTER_PRESSED) != 0;
-            lr_pointer_map(s, px, py, &lx[i], &ly[i]);
+            key[i] = lr_pointer_map(s, px, py, &lx[i], &ly[i]);
+            if (down[i] && !s->ptr_down[i] && s->strip.menu_view.pixels &&
+                key[i] != NJ_KEY_SOFT_LEFT && key[i] != NJ_KEY_SOFT_RIGHT) {
+                lr_mutex_lock(&s->lock);
+                key[i] = lr_menu_touch(s, px, py);
+                lr_mutex_unlock(&s->lock);
+            }
         }
     }
 
     lr_mutex_lock(&s->lock);
     for (i = 0; i < LR_MAX_POINTERS; i++) {
         int was = s->ptr_down[i];
-        if (down[i] && !was) {
+        if (was > 1) {
+            if (!down[i]) {
+                s->ptr_down[i] = 0;
+                if (was != LR_POINTER_IGNORED) {
+                    (void)lr_push_event(s, NJ_EV_KEY_UP, (nj_u1)was, 0, 0);
+                }
+            }
+        } else if (down[i] && !was && key[i]) {
+            s->ptr_down[i] = (unsigned char)key[i];
+            if (key[i] != LR_POINTER_IGNORED) {
+                (void)lr_push_event(s, NJ_EV_KEY_DOWN, (nj_u1)key[i], 0, 0);
+            }
+        } else if (down[i] && !was) {
             s->ptr_down[i] = 1;
             s->ptr_x[i] = (nj_s2)lx[i];
             s->ptr_y[i] = (nj_s2)ly[i];
@@ -3169,6 +3232,10 @@ static void lr_port_init(nj_lr *s)
     s->port.input_poll = lr_input_poll;
     s->port.input_push = lr_input_push;
     s->port.text_input = lr_text_input;
+#if NJ_LIBRETRO_HW
+    if (!s->hw.requested)
+#endif
+        s->port.soft_keys = s->soft_keys ? lr_soft_keys : NULL;
     s->port.log = lr_port_log;
     s->port.device_property = lr_port_device_property;
     s->port.sleep_ms = lr_sleep_ms;
@@ -3435,6 +3502,7 @@ static int lr_apply_state(nj_lr *s, const nj_u1 *blob, nj_size size)
     memset(s->ptr_down, 0, sizeof(s->ptr_down));
     lr_mutex_unlock(&s->lock);
     if (s->hd_out) lr_hd_store_canvas(s);
+    nj_midp_soft_keys_changed(s->vm);
     lr_log(s, RETRO_LOG_INFO, "resumed from a save state");
     return NJ_OK;
 }
@@ -3774,6 +3842,10 @@ started:
         } else if (why) {
             lr_log(s, RETRO_LOG_INFO, "run ended: %s", why);
         }
+        lr_mutex_lock(&s->lock);
+        s->closed_itself = !s->vm_failed && why &&
+                           strncmp(why, "the MIDlet called", 17) == 0;
+        lr_mutex_unlock(&s->lock);
     }
 
     lr_mutex_lock(&s->lock);
@@ -3888,6 +3960,7 @@ static void lr_unload(nj_lr *s)
     s->vm_done = 0;
     s->vm_failed = 0;
     s->shutdown_sent = 0;
+    s->closed_itself = 0;
     s->stop = 0;
     s->posted = 0;
     s->consumed = 0;
@@ -3910,6 +3983,7 @@ static void lr_unload(nj_lr *s)
     free(s->req_blob);
     s->req_blob = NULL;
     s->req_size = 0;
+    lr_strip_release(s);
     s->jar_crc = 0;
     s->state_bound = 0;
     s->game_path[0] = '\0';
@@ -4234,17 +4308,20 @@ RETRO_API void retro_get_system_av_info(struct retro_system_av_info *info)
     nj_lr *s = core();
     int w = s->out_w > 0 ? s->out_w : 240;
     int h = s->out_h > 0 ? s->out_h : 320;
+    int max_h = h + LR_STRIP_MAX;
 
+    h += s->strip.shown;
     if (s->hd_scale > 1) {
         w *= s->hd_scale;
         h *= s->hd_scale;
+        max_h *= s->hd_scale;
     }
     if (!info) return;
     memset(info, 0, sizeof *info);
     info->geometry.base_width   = (unsigned)w;
     info->geometry.base_height  = (unsigned)h;
     info->geometry.max_width    = (unsigned)w;
-    info->geometry.max_height   = (unsigned)h;
+    info->geometry.max_height   = (unsigned)max_h;
     info->geometry.aspect_ratio = (float)w / (float)h;
     info->timing.fps            = 60.0;
     info->timing.sample_rate    = (double)LR_AUDIO_RATE;
@@ -4407,8 +4484,10 @@ RETRO_API void retro_run(void)
     }
 
     lr_audio_drain(s, s->mix, (int)s->run_frames);
+    lr_strip_take(s);
 
     lr_mutex_unlock(&s->lock);
+    lr_strip_update(s);
 
 #if NJ_LIBRETRO_HW
     if (hw_active) hw_presented = lr_hw_end(s);
@@ -4417,9 +4496,8 @@ RETRO_API void retro_run(void)
     if (video_ready && s->hd_out) {
         unsigned w = (unsigned)(s->out_w * s->hd_scale);
         unsigned h = (unsigned)(s->out_h * s->hd_scale);
-        s->video_cb(hd_ready ? s->hd_send : NULL, w, h, w * (s->hd_wide ? 4u : 2u));
+        lr_send_frame(s, s->hd_send, hd_ready, w, h, s->hd_wide ? 4u : 2u);
     } else if (video_ready) {
-        int pitch = s->out_w * s->bpp;
 #if NJ_LIBRETRO_HW
         if (s->hw.accepted) {
             /* Once hardware was accepted, CPU pointers are never legal video
@@ -4428,8 +4506,8 @@ RETRO_API void retro_run(void)
                         (unsigned)s->out_w, (unsigned)s->out_h, 0);
         } else
 #endif
-            s->video_cb(s->send, (unsigned)s->out_w, (unsigned)s->out_h,
-                        (size_t)pitch);
+            lr_send_frame(s, s->send, 1, (unsigned)s->out_w,
+                          (unsigned)s->out_h, (unsigned)s->bpp);
     }
 
     /* While fast-forwarding the frontend calls us back-to-back.  Without a
@@ -4469,6 +4547,10 @@ RETRO_API void retro_run(void)
     if (shutdown) s->shutdown_sent = 1;
     lr_mutex_unlock(&s->lock);
     if (shutdown && s->environ_cb) {
+        if (s->closed_itself) {
+            struct retro_message message = {"The game closed itself", 180};
+            (void)s->environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+        }
         (void)s->environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
     }
 }

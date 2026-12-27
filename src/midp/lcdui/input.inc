@@ -707,16 +707,25 @@ int nj_midp_key(nj_vm *vm, int key, int down)
     return nj_midp_key_char(vm, key, down, 0u);
 }
 
+static nj_u4 soft_key_bit(int key)
+{
+    return key > NJ_KEY_NONE && key < NJ_KEY_COUNT
+        ? (nj_u4)1u << (unsigned)key : 0u;
+}
+
 static int nj_midp_key_char_inner(nj_vm *vm, int key, int down, nj_u4 ch)
 {
     nj_ref d;
     int code;
     int consumed = 0;
+    int held;
     nj_value a[1];
 
     if (!vm) {
         return 0;
     }
+    held = (vm->soft_held & soft_key_bit(key)) != 0u;
+    vm->soft_held &= ~soft_key_bit(key);
     d = nj_midp_current(vm);
     if (!d) {
         return 0;
@@ -743,7 +752,17 @@ static int nj_midp_key_char_inner(nj_vm *vm, int key, int down, nj_u4 ch)
     if (isa(vm, d, NJ_C_CANVAS)) {
         int suppressed = isa(vm, d, NJ_C_GAMECANVAS) &&
                          fget(vm, d, NJ_C_GAMECANVAS, F_GC_SUPPRESS, D_BOOL);
+        if (down && vm->soft_menu) {
+            vm->soft_held |= soft_key_bit(key);
+            if (canvas_menu_key(vm, d, key)) {
+                return 1;
+            }
+            vm->soft_held &= ~soft_key_bit(key);
+        }
         canvas_keys_update(vm, d, code, down);
+        if (held && !down) {
+            return 1;
+        }
 
         /*
          * A soft key belongs to the COMMANDS when the Canvas has any.  The
@@ -753,9 +772,13 @@ static int nj_midp_key_char_inner(nj_vm *vm, int key, int down, nj_u4 ch)
         if (down && (key == NJ_KEY_SOFT_LEFT || key == NJ_KEY_SOFT_RIGHT)
             && cmd_count(vm, d) > 0) {
             (void)canvas_visible(vm, d);
+            if (canvas_has_soft_keys(vm)) {
+                vm->soft_held |= soft_key_bit(key);
+            }
             if (canvas_command_activate(vm, d, key)) {
                 return 1;
             }
+            vm->soft_held &= ~soft_key_bit(key);
         }
 
         if (code != 0) {
@@ -809,8 +832,17 @@ int nj_midp_key_repeat(nj_vm *vm, int key)
     if (!vm || !(d = nj_midp_current(vm))) {
         return 0;
     }
+    if (!vm->soft_menu && (vm->soft_held & soft_key_bit(key))) {
+        return 1;
+    }
     if (isa(vm, d, NJ_C_CANVAS)) {
         nj_value ret;
+        if (vm->soft_menu) {
+            if (key == NJ_KEY_UP || key == NJ_KEY_DOWN) {
+                (void)canvas_menu_key(vm, d, key);
+            }
+            return 1;
+        }
         vm->in_callback++;
         if (nj_call(vm, d, NJ_C_CANVAS, "hasRepeatEvents", "()Z", NULL,
                     &ret) == NJ_OK && ret.i != 0) {
